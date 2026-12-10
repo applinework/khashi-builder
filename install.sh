@@ -8,7 +8,7 @@
 set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
-    echo -e "\033[31m[ERROR]\033[0m لطفاً این اسکریپت را با دسترسی root اجرا کنید."
+    echo -e "\033[31m[ERROR]\033[0m Lotfan in script ro ba dastresi root ejra konid (sudo bash install.sh)."
     exit 1
 fi
 
@@ -18,37 +18,38 @@ PHP_BIN="$(command -v php || echo /usr/bin/php)"
 MYSQLDUMP_BIN="$(command -v mysqldump || echo /usr/bin/mysqldump)"
 
 echo "============================================================"
-echo "  ⚡ KhashiBuilder — نصب ربات‌ساز روی ساب‌دامین اختصاصی"
-echo "  (بدون تداخل با ربات اصلی خشی نت)"
+echo "  KhashiBuilder — Nasb Robot-Saz rooye Subdomain Ekhtesasi"
+echo "  (Bedoone tadakhol ba robot asli Khashi Net)"
 echo "============================================================"
 echo ""
 
-read -rp "🌐 ساب‌دامین اختصاصی ربات‌ساز (مثال: builder.yourdomain.com): " BUILDER_DOMAIN
+read -rp "Subdomain ekhtesasi robot-saz (mesal: builder.yourdomain.com): " BUILDER_DOMAIN
 BUILDER_DOMAIN="${BUILDER_DOMAIN#https://}"
 BUILDER_DOMAIN="${BUILDER_DOMAIN#http://}"
 BUILDER_DOMAIN="${BUILDER_DOMAIN%/}"
 
-read -rp "🤖 توکن ربات مادر (از @BotFather): " BOT_TOKEN
-read -rp "👑 آیدی عددی ادمین کل (تلگرام شما): " SUPER_ADMIN_ID
-read -rp "💰 هزینه ماهانه هر ربات به تومان [پیش‌فرض: 550000]: " MONTHLY_PRICE
+read -rp "Token robot madar (az @BotFather): " BOT_TOKEN
+read -rp "ID adadi Admin Kol (Telegram User ID shoma): " SUPER_ADMIN_ID
+read -rp "Hazine mahane har robot be Toman [Default: 550000]: " MONTHLY_PRICE
 MONTHLY_PRICE="${MONTHLY_PRICE:-550000}"
 
 if [[ -z "$BUILDER_DOMAIN" || -z "$BOT_TOKEN" || -z "$SUPER_ADMIN_ID" ]]; then
-    echo -e "\033[31m[ERROR]\033[0m دامنه، توکن و آیدی ادمین کل الزامی هستند."
+    echo -e "\033[31m[ERROR]\033[0m Subdomain, Bot Token va Admin ID elzami hastand."
     exit 1
 fi
 
 # Validate token via Telegram getMe
-echo "🔎 در حال بررسی توکن ربات مادر..."
+echo "[1/7] Dar hal barresi token robot madar..."
 ME_JSON="$(curl -fsSL "https://api.telegram.org/bot${BOT_TOKEN}/getMe" || true)"
 BOT_USERNAME="$(echo "$ME_JSON" | "$PHP_BIN" -r '$d=json_decode(stream_get_contents(STDIN),true); echo $d["result"]["username"] ?? "";')"
 if [[ -z "$BOT_USERNAME" ]]; then
-    echo -e "\033[31m[ERROR]\033[0m توکن ربات مادر معتبر نیست یا دسترسی به API تلگرام برقرار نشد."
+    echo -e "\033[31m[ERROR]\033[0m Token robot madar namotabar ast ya ertebat ba Telegram API bargharar nashod."
     exit 1
 fi
-echo "✅ ربات مادر شناسایی شد: @${BOT_USERNAME}"
+echo -e "\033[32m[OK]\033[0m Robot madar shenasaei shod: @${BOT_USERNAME}"
 
 # Ensure required tools
+echo "[2/7] Barresi pish-niazha (git, curl, certbot)..."
 apt-get update -qq
 apt-get install -y -qq git curl unzip certbot python3-certbot-apache >/dev/null
 
@@ -61,18 +62,17 @@ if [[ "$SCRIPT_DIR" != "$INSTALL_DIR" ]]; then
 fi
 
 # Clone or update KashiBot template
+echo "[3/7] Daryaft / Update ghaleb khashi-bot..."
 if [[ -d "$INSTALL_DIR/template/khashi-bot/.git" ]]; then
-    echo "🔄 در حال آپدیت قالب khashi-bot..."
     git -C "$INSTALL_DIR/template/khashi-bot" pull --ff-only
 else
-    echo "📥 در حال کلون قالب khashi-bot..."
     rm -rf "$INSTALL_DIR/template/khashi-bot"
     git clone --depth 1 "$TEMPLATE_REPO" "$INSTALL_DIR/template/khashi-bot"
 fi
 
 # Install composer vendor inside template if missing
 if [[ ! -d "$INSTALL_DIR/template/khashi-bot/vendor" ]] && command -v composer >/dev/null 2>&1; then
-    echo "📦 در حال نصب وابستگی‌های Composer برای قالب..."
+    echo "      Nasb package haye Composer baraye ghaleb..."
     (cd "$INSTALL_DIR/template/khashi-bot" && COMPOSER_ALLOW_SUPERUSER=1 composer install --no-dev --optimize-autoloader --quiet)
 fi
 
@@ -85,7 +85,7 @@ PROV_PASS="$(openssl rand -hex 16)"
 WEBHOOK_SECRET="$(openssl rand -hex 20)"
 SMS_SECRET="$(openssl rand -hex 16)"
 
-echo "🗄 در حال ساخت دیتابیس مادر (${DB_NAME}) و کاربر Provisioner..."
+echo "[4/7] Sakht database madar (${DB_NAME}) va user Provisioner..."
 mysql -u root <<SQL
 CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
@@ -143,6 +143,7 @@ chmod 640 "$INSTALL_DIR/config.php"
 chmod 755 "$INSTALL_DIR/bots" "$INSTALL_DIR/storage" "$INSTALL_DIR/backups"
 
 # Configure dedicated Apache VirtualHost (does NOT touch existing Khashi Net vhost)
+echo "[5/7] Tanzim Apache VirtualHost ekhtesasi baraye ${BUILDER_DOMAIN}..."
 VHOST_FILE="/etc/apache2/sites-available/khashi-builder.conf"
 cat > "$VHOST_FILE" <<APACHE
 <VirtualHost *:80>
@@ -166,19 +167,19 @@ apache2ctl configtest
 systemctl reload apache2
 
 # Obtain SSL certificate for the subdomain
-echo "🔐 در حال دریافت گواهی SSL (Let's Encrypt) برای ${BUILDER_DOMAIN}..."
+echo "[6/7] Daryaft SSL (Let's Encrypt) baraye ${BUILDER_DOMAIN}..."
 certbot --apache -d "$BUILDER_DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || {
-    echo -e "\033[33m[WARNING]\033[0m دریافت خودکار SSL ناموفق بود. مطمئن شوید رکورد DNS A برای ${BUILDER_DOMAIN} به IP این سرور اشاره دارد، سپس دستور زیر را اجرا کنید:"
-    echo "certbot --apache -d ${BUILDER_DOMAIN} --redirect"
+    echo -e "\033[33m[WARNING]\033[0m Daryaft khodkar SSL namovafagh bood."
+    echo "Motmaen shavid DNS A Record baraye ${BUILDER_DOMAIN} be IP in server eshare darad, sepas ejra konid:"
+    echo "  certbot --apache -d ${BUILDER_DOMAIN} --redirect"
 }
 
-# Set Master Bot Webhook
-echo "🔗 در حال تنظیم وب‌هوک تلگرام ربات مادر..."
+# Set Master Bot Webhook & Cron
+echo "[7/7] Tanzim Telegram Webhook va Cron Job..."
 curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
     -d "url=https://${BUILDER_DOMAIN}/index.php?secret=${WEBHOOK_SECRET}" \
     -d "secret_token=${WEBHOOK_SECRET}" >/dev/null
 
-# Install unified cron job
 cat > /etc/cron.d/khashi-builder <<CRON
 * * * * * www-data ${PHP_BIN} ${INSTALL_DIR}/cron/master_cron.php >/dev/null 2>&1
 CRON
@@ -186,14 +187,14 @@ chmod 644 /etc/cron.d/khashi-builder
 
 echo ""
 echo "============================================================"
-echo "  ✅ نصب KhashiBuilder با موفقیت کامل شد!"
+echo "  [OK] Nasb KhashiBuilder ba movafaghiat anjam shod!"
 echo "============================================================"
-echo "🤖 ربات مادر:        @${BOT_USERNAME}"
-echo "🌐 ساب‌دامین:        https://${BUILDER_DOMAIN}"
-echo "📲 وب‌هوک SMS شما:   https://${BUILDER_DOMAIN}/api/sms_webhook.php?secret=${SMS_SECRET}"
+echo "Robot Madar:      @${BOT_USERNAME}"
+echo "Subdomain:        https://${BUILDER_DOMAIN}"
+echo "SMS Webhook URL:  https://${BUILDER_DOMAIN}/api/sms_webhook.php?secret=${SMS_SECRET}"
 echo ""
-echo "📌 قدم بعدی:"
-echo "1. وارد ربات @${BOT_USERNAME} شوید و /start بزنید."
-echo "2. از «👑 پنل مدیریت کل → 💳 تنظیم شماره کارت» شماره کارت خودتان را ثبت کنید."
-echo "3. لینک وب‌هوک SMS بالا را در اپ SMS Forwarder گوشی خودتان قرار دهید."
+echo "Marhale badi:"
+echo "1. Vared robot @${BOT_USERNAME} shavid va /start bezanid."
+echo "2. Az Panel Modiriat Kol -> Tanzim Shomare Kart, kart khodetan ra sabt konid."
+echo "3. Link SMS Webhook bala ra dar MacroDroid ezafe konid."
 echo "============================================================"
