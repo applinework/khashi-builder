@@ -198,18 +198,17 @@ function provision_child_bot(int $ownerId, string $botToken): array
     $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
     $freeQuota    = max(0, (int) setting_get('free_trial_quota_toman', '0'));
 
-    // 2. Debit monthly fee from owner's wallet
-    $debited = false;
+    // 2. Pre-check wallet balance BEFORE provisioning (actual debit happens AFTER successful install)
     if ($monthlyPrice > 0) {
-        $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_create', "راه‌اندازی ربات @{$botUsername} (اشتراک ۳۰ روزه)");
-        if (!$debit['ok']) {
+        $ownerRow = user_get($ownerId);
+        $currentBal = (int) ($ownerRow['balance'] ?? 0);
+        if ($currentBal < $monthlyPrice) {
             return [
                 'ok'      => false,
-                'error'   => 'موجودی کیف پول شما کافی نیست. هزینه راه‌اندازی ماهانه: ' . fmt_toman($monthlyPrice) . ' | موجودی فعلی: ' . fmt_toman($debit['balance']),
+                'error'   => 'موجودی کیف پول شما کافی نیست. هزینه راه‌اندازی ماهانه: ' . fmt_toman($monthlyPrice) . ' | موجودی فعلی: ' . fmt_toman($currentBal),
                 'no_fund' => true,
             ];
         }
-        $debited = true;
     }
 
     $slug      = 'bot_' . $botTgId;
@@ -289,6 +288,29 @@ function provision_child_bot(int $ownerId, string $botToken): array
         $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
         $cfgStmt->execute(['sms_autoverify_enabled', '1']);
 
+        // 8. Deduct monthly fee from wallet ONLY AFTER bot is completely built & installed
+        $balanceAfter = (int) (user_get($ownerId)['balance'] ?? 0);
+        if ($monthlyPrice > 0) {
+            $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_create', "راه‌اندازی ربات @{$botUsername} (اشتراک ۳۰ روزه)", $childBotId);
+            if (!$debit['ok']) {
+                // Concurrent spend happened during install: clean up and abort
+                $failBot = [
+                    'id'        => $childBotId,
+                    'bot_token' => $botToken,
+                    'slug'      => $slug,
+                    'db_name'   => $dbName,
+                    'db_user'   => $dbUser,
+                ];
+                delete_child_bot($failBot);
+                return [
+                    'ok'      => false,
+                    'error'   => 'موجودی کیف پول شما کافی نیست. هزینه راه‌اندازی ماهانه: ' . fmt_toman($monthlyPrice) . ' | موجودی فعلی: ' . fmt_toman($debit['balance']),
+                    'no_fund' => true,
+                ];
+            }
+            $balanceAfter = (int) $debit['balance'];
+        }
+
         // Log free trial quota if granted
         if ($freeQuota > 0) {
             db()->prepare(
@@ -298,22 +320,20 @@ function provision_child_bot(int $ownerId, string $botToken): array
         }
 
         return [
-            'ok'           => true,
-            'bot_id'       => $childBotId,
-            'bot_username' => $botUsername,
-            'slug'         => $slug,
-            'sms_url'      => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/api/sms_webhook.php?secret={$smsSecret}",
-            'miniapp_url'  => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/app/",
-            'expires_at'   => $expiresAt,
+            'ok'            => true,
+            'bot_id'        => $childBotId,
+            'bot_username'  => $botUsername,
+            'slug'          => $slug,
+            'sms_url'       => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/api/sms_webhook.php?secret={$smsSecret}",
+            'miniapp_url'   => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/app/",
+            'expires_at'    => $expiresAt,
+            'charged_toman' => $monthlyPrice,
+            'balance_after' => $balanceAfter,
         ];
     } catch (Throwable $e) {
-        // Mark failed row as deleted so user can retry cleanly
+        // Mark failed row as deleted so user can retry cleanly (no wallet was debited!)
         if ($childBotId > 0) {
             @db()->prepare("UPDATE child_bots SET status = 'deleted' WHERE id = ?")->execute([$childBotId]);
-        }
-        // Refund wallet if provisioning failed after debit
-        if ($debited) {
-            wallet_credit($ownerId, $monthlyPrice, 'admin_adjust', "بازگشت وجه به دلیل خطا در راه‌اندازی @{$botUsername}");
         }
         error_log('Provision failed: ' . $e->getMessage());
         return ['ok' => false, 'error' => 'خطا در راه‌اندازی ربات: ' . $e->getMessage()];
