@@ -102,6 +102,8 @@ if (!$matched) {
     masterSmsJson(200, ['ok' => true, 'matched' => false, 'amounts' => $parsed['amounts']]);
 }
 
+$intentNote = trim((string) ($matched['note'] ?? ''));
+
 $upd = db()->prepare(
     "UPDATE wallet_invoices
      SET status = 'paid', paid_at = NOW(), note = ?
@@ -121,13 +123,39 @@ $newBalance   = wallet_credit(
     "شارژ خودکار کیف پول — فاکتور {$matched['order_code']}"
 );
 
+// Build contextual redirect button based on what the user was trying to buy
+$redirectRows = [];
+$extraHint    = '';
+if ($intentNote === 'intent:create_bot') {
+    $extraHint = "\n\n👇 حالا می‌توانید مستقیم به بخش <b>ساخت ربات جدید</b> بروید:";
+    $redirectRows[] = [['text' => '🤖 ادامه ساخت ربات جدید (ارسال توکن)', 'callback_data' => 'start_create_bot', 'style' => 'primary']];
+} elseif (preg_match('/^intent:quota:(\d+):(\d+)$/', $intentNote, $im)) {
+    $bId = (int) $im[1];
+    $pId = (int) $im[2];
+    $extraHint = "\n\n👇 حالا روی دکمه زیر بزنید تا بسته تایید خودکار فوری فعال شود:";
+    $redirectRows[] = [['text' => '✅ فعال‌سازی فوری بسته تایید خودکار', 'callback_data' => "buy_quota_{$bId}_{$pId}", 'style' => 'success']];
+    $redirectRows[] = [['text' => '📦 مشاهده همه بسته‌های این ربات', 'callback_data' => "bot_quota_{$bId}", 'style' => 'primary']];
+} elseif (preg_match('/^intent:renew:(\d+)$/', $intentNote, $im)) {
+    $bId = (int) $im[1];
+    $extraHint = "\n\n👇 حالا روی دکمه زیر بزنید تا اشتراک ربات شما فوری تمدید شود:";
+    $redirectRows[] = [['text' => '🔄 تمدید فوری اشتراک ربات', 'callback_data' => "bot_renew_{$bId}", 'style' => 'success']];
+} else {
+    $redirectRows[] = [
+        ['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary'],
+        ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
+    ];
+}
+$redirectRows[] = [['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']];
+
 tg_send(
     (int) $matched['user_id'],
-    "✅ <b>کیف پول شما با موفقیت شارژ شد!</b>\n\n"
+    "✅ <b>پرداخت شما با موفقیت تایید و کیف پول شارژ شد!</b>\n\n"
     . "💰 مبلغ شارژ: <code>" . fmt_toman($creditAmount) . "</code>\n"
     . "💳 موجودی جدید: <code>" . fmt_toman($newBalance) . "</code>\n"
     . "🧾 کد فاکتور: <code>{$matched['order_code']}</code>\n"
     . "🔐 روش تایید: <b>پیامک خودکار بانک</b>"
+    . $extraHint,
+    ['inline_keyboard' => $redirectRows]
 );
 
 if (SUPER_ADMIN_ID > 0) {

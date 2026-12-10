@@ -338,12 +338,11 @@ function send_my_bots_list(int $chatId, int $userId, ?int $editMsgId = null): vo
     }
 }
 
-function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount): void
+function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount, string $intentTag = ''): void
 {
     $minCharge = (int) setting_get('min_charge_toman', '50000');
     if ($baseAmount < $minCharge) {
-        tg_send($chatId, "❌ حداقل مبلغ شارژ کیف پول <code>" . fmt_toman($minCharge) . "</code> است.");
-        return;
+        $baseAmount = $minCharge;
     }
 
     $cardNumber = trim(setting_get('card_number', ''));
@@ -359,16 +358,16 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount)
     $expiresAt    = date('Y-m-d H:i:s', time() + ($expireMin * 60));
 
     $ins = db()->prepare(
-        "INSERT INTO wallet_invoices (order_code, user_id, base_amount, unique_amount, method, status, expires_at)
-         VALUES (?, ?, ?, ?, 'card_sms', 'pending', ?)"
+        "INSERT INTO wallet_invoices (order_code, user_id, base_amount, unique_amount, method, status, note, expires_at)
+         VALUES (?, ?, ?, ?, 'card_sms', 'pending', ?, ?)"
     );
-    $ins->execute([$orderCode, $userId, $baseAmount, $uniqueAmount, $expiresAt]);
+    $ins->execute([$orderCode, $userId, $baseAmount, $uniqueAmount, $intentTag !== '' ? $intentTag : null, $expiresAt]);
     $invId = (int) db()->lastInsertId();
 
     user_set_step($userId, 'none');
 
     $rial = $uniqueAmount * 10;
-    $txt = "💳 <b>فاکتور شارژ کیف پول (تایید خودکار)</b>\n"
+    $txt = "💳 <b>فاکتور پرداخت و شارژ کیف پول (تایید خودکار)</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "🧾 کد فاکتور: <code>{$orderCode}</code>\n"
         . "💰 مبلغ شارژ کیف پول: <code>" . fmt_toman($baseAmount) . "</code>\n\n"
@@ -378,13 +377,17 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount)
         . "💳 شماره کارت:\n<code>{$cardNumber}</code>\n"
         . ($cardHolder !== '' ? "👤 به نام: <b>" . h($cardHolder) . "</b>\n" : '')
         . "⏳ مهلت پرداخت: <b>{$expireMin} دقیقه</b>\n\n"
-        . "✅ پس از واریز دقیق مبلغ بالا، کیف پول شما ظرف چند ثانیه <b>به‌صورت خودکار</b> شارژ می‌شود.\n"
+        . "✅ پس از واریز دقیق مبلغ بالا، پرداخت شما ظرف چند ثانیه <b>به‌صورت خودکار</b> تایید شده و به بخش مورد نظر هدایت می‌شوید.\n"
         . "اگر مایل به تایید دستی هستید، روی دکمه ارسال فیش بزنید.";
 
     $kb = [
         'inline_keyboard' => [
-            [['text' => '📸 ارسال عکس فیش (تایید دستی)', 'callback_data' => "inv_receipt_{$invId}"]],
-            [['text' => '❌ لغو فاکتور', 'callback_data' => "inv_cancel_{$invId}"]],
+            [['text' => '📋 کپی شماره کارت', 'copy_text' => ['text' => $cardNumber], 'style' => 'primary']],
+            [['text' => '📸 ارسال عکس فیش (تایید دستی)', 'callback_data' => "inv_receipt_{$invId}", 'style' => 'success']],
+            [
+                ['text' => '❌ لغو فاکتور', 'callback_data' => "inv_cancel_{$invId}", 'style' => 'danger'],
+                ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+            ],
         ],
     ];
     tg_send($chatId, $txt, $kb);
@@ -539,25 +542,64 @@ if ($callbackQuery) {
         exit('OK');
     }
 
+    if ($cbData === 'pay_intent_create') {
+        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $deficit = max(0, $monthly - (int) $user['balance']);
+        create_wallet_charge_invoice($chatId, $fromId, $deficit > 0 ? $deficit : $monthly, 'intent:create_bot');
+        exit('OK');
+    }
+
+    if (preg_match('/^pay_intent_quota_(\d+)_(\d+)$/', $cbData, $m)) {
+        $bId = (int) $m[1];
+        $pId = (int) $m[2];
+        $pkgStmt = db()->prepare("SELECT price_toman FROM quota_packages WHERE id = ? LIMIT 1");
+        $pkgStmt->execute([$pId]);
+        $price = (int) ($pkgStmt->fetchColumn() ?: 100000);
+        $deficit = max(0, $price - (int) $user['balance']);
+        create_wallet_charge_invoice($chatId, $fromId, $deficit > 0 ? $deficit : $price, "intent:quota:{$bId}:{$pId}");
+        exit('OK');
+    }
+
+    if (preg_match('/^pay_intent_renew_(\d+)$/', $cbData, $m)) {
+        $bId = (int) $m[1];
+        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $deficit = max(0, $monthly - (int) $user['balance']);
+        create_wallet_charge_invoice($chatId, $fromId, $deficit > 0 ? $deficit : $monthly, "intent:renew:{$bId}");
+        exit('OK');
+    }
+
     if ($cbData === 'start_create_bot') {
         $monthly = (int) setting_get('monthly_price_toman', '550000');
-        if ((int) $user['balance'] < $monthly && !$isAdmin) {
-            tg_send(
+        if ((int) $user['balance'] < $monthly) {
+            $deficit = $monthly - (int) $user['balance'];
+            tg_edit(
                 $chatId,
-                "⚠️ برای ساخت ربات جدید حداقل <code>" . fmt_toman($monthly) . "</code> موجودی کیف پول لازم است.\n"
-                . "💳 موجودی فعلی شما: <code>" . fmt_toman((int) $user['balance']) . "</code>",
-                ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]]
+                $msgId,
+                "⚠️ <b>موجودی کیف پول برای ساخت ربات جدید کافی نیست!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code>\n"
+                . "💳 موجودی فعلی شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
+                . "📉 مبلغ مورد نیاز: <code>" . fmt_toman($deficit) . "</code>\n\n"
+                . "روی دکمه زیر بزنید تا فاکتور پرداخت خودکار صادر شود و بلافاصله بعد از واریز به بخش ساخت ربات هدایت شوید 👇",
+                [
+                    'inline_keyboard' => [
+                        [['text' => '💳 پرداخت فوری (' . fmt_toman($deficit) . ') و ساخت ربات', 'callback_data' => 'pay_intent_create', 'style' => 'success']],
+                        [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+                    ],
+                ]
             );
             exit('OK');
         }
         user_set_step($fromId, 'await_new_bot_token');
-        tg_send(
+        tg_edit(
             $chatId,
-            "🤖 <b>ساخت ربات اختصاصی جدید</b>\n\n"
+            $msgId,
+            "🤖 <b>ساخت ربات اختصاصی جدید</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
             . "1️⃣ وارد ربات @BotFather شوید و با دستور <code>/newbot</code> یک ربات جدید بسازید.\n"
             . "2️⃣ <b>توکن (API Token)</b> دریافتی را همینجا ارسال کنید.\n\n"
-            . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code>\n"
-            . "برای لغو، <code>/cancel</code> بفرستید."
+            . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code> (از کیف پول کسر می‌شود)",
+            ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'back_home', 'style' => 'danger']]]]
         );
         exit('OK');
     }
@@ -711,12 +753,23 @@ if ($callbackQuery) {
 
         $debit = wallet_debit($fromId, $price, 'quota_buy', "خرید {$pkg['title']} برای @{$bot['bot_username']}", $botId);
         if (!$debit['ok']) {
-            tg_send(
+            $deficit = $price - (int) $debit['balance'];
+            tg_edit(
                 $chatId,
-                "❌ موجودی کیف پول شما کافی نیست.\n"
+                $msgId,
+                "❌ <b>موجودی کیف پول برای خرید این بسته کافی نیست!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "📦 بسته: <b>" . h((string) $pkg['title']) . "</b>\n"
                 . "💰 قیمت بسته: <code>" . fmt_toman($price) . "</code>\n"
-                . "💳 موجودی فعلی: <code>" . fmt_toman($debit['balance']) . "</code>",
-                ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]]
+                . "💳 موجودی فعلی: <code>" . fmt_toman($debit['balance']) . "</code>\n"
+                . "📉 مبلغ مورد نیاز: <code>" . fmt_toman($deficit) . "</code>\n\n"
+                . "روی دکمه زیر بزنید تا فاکتور پرداخت خودکار صادر شود و پس از تایید، مستقیم به فعال‌سازی همین بسته هدایت شوید 👇",
+                [
+                    'inline_keyboard' => [
+                        [['text' => '💳 پرداخت فوری (' . fmt_toman($deficit) . ') و فعال‌سازی بسته', 'callback_data' => "pay_intent_quota_{$botId}_{$pkgId}", 'style' => 'success']],
+                        [['text' => '🔙 بازگشت به بسته‌ها', 'callback_data' => "bot_quota_{$botId}"]],
+                    ],
+                ]
             );
             exit('OK');
         }
@@ -752,12 +805,22 @@ if ($callbackQuery) {
         $monthly = (int) setting_get('monthly_price_toman', '550000');
         $debit = wallet_debit($fromId, $monthly, 'bot_renew', "تمدید ۱ ماهه ربات @{$bot['bot_username']}", $botId);
         if (!$debit['ok']) {
-            tg_send(
+            $deficit = $monthly - (int) $debit['balance'];
+            tg_edit(
                 $chatId,
-                "❌ موجودی کیف پول برای تمدید کافی نیست.\n"
+                $msgId,
+                "❌ <b>موجودی کیف پول برای تمدید اشتراک کافی نیست!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
                 . "💰 هزینه تمدید ماهانه: <code>" . fmt_toman($monthly) . "</code>\n"
-                . "💳 موجودی فعلی: <code>" . fmt_toman($debit['balance']) . "</code>",
-                ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]]
+                . "💳 موجودی فعلی: <code>" . fmt_toman($debit['balance']) . "</code>\n"
+                . "📉 مبلغ مورد نیاز: <code>" . fmt_toman($deficit) . "</code>\n\n"
+                . "روی دکمه زیر بزنید تا فاکتور پرداخت خودکار صادر شود و پس از تایید، مستقیم به تمدید ربات هدایت شوید 👇",
+                [
+                    'inline_keyboard' => [
+                        [['text' => '💳 پرداخت فوری (' . fmt_toman($deficit) . ') و تمدید ربات', 'callback_data' => "pay_intent_renew_{$botId}", 'style' => 'success']],
+                        [['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$botId}"]],
+                    ],
+                ]
             );
             exit('OK');
         }
@@ -1075,9 +1138,27 @@ if ($callbackQuery) {
                 tg_edit($chatId, $msgId, '⚠️ این فاکتور قبلاً پردازش شده است.');
                 exit('OK');
             }
+            $intentNote = trim((string) ($inv['note'] ?? ''));
             db()->prepare("UPDATE wallet_invoices SET status = 'paid', paid_at = NOW(), note = 'تایید دستی ادمین کل' WHERE id = ?")->execute([$invId]);
             $newBal = wallet_credit((int) $inv['user_id'], (int) $inv['base_amount'], 'charge_manual', "شارژ دستی تاییدشده — فاکتور {$inv['order_code']}");
-            tg_send((int) $inv['user_id'], "✅ فیش واریزی شما تایید شد!\n💰 مبلغ: <code>" . fmt_toman((int) $inv['base_amount']) . "</code>\n💳 موجودی جدید: <code>" . fmt_toman($newBal) . "</code>");
+
+            $redirRows = [];
+            if ($intentNote === 'intent:create_bot') {
+                $redirRows[] = [['text' => '🤖 ادامه ساخت ربات جدید (ارسال توکن)', 'callback_data' => 'start_create_bot', 'style' => 'primary']];
+            } elseif (preg_match('/^intent:quota:(\d+):(\d+)$/', $intentNote, $im)) {
+                $redirRows[] = [['text' => '✅ فعال‌سازی فوری بسته تایید خودکار', 'callback_data' => "buy_quota_{$im[1]}_{$im[2]}", 'style' => 'success']];
+            } elseif (preg_match('/^intent:renew:(\d+)$/', $intentNote, $im)) {
+                $redirRows[] = [['text' => '🔄 تمدید فوری اشتراک ربات', 'callback_data' => "bot_renew_{$im[1]}", 'style' => 'success']];
+            } else {
+                $redirRows[] = [['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary']];
+            }
+            $redirRows[] = [['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']];
+
+            tg_send(
+                (int) $inv['user_id'],
+                "✅ <b>فیش واریزی شما تایید شد!</b>\n💰 مبلغ: <code>" . fmt_toman((int) $inv['base_amount']) . "</code>\n💳 موجودی جدید: <code>" . fmt_toman($newBal) . "</code>",
+                ['inline_keyboard' => $redirRows]
+            );
             tg_edit($chatId, $msgId, "✅ فاکتور <code>{$inv['order_code']}</code> تایید و کیف پول کاربر شارژ شد.");
             exit('OK');
         }

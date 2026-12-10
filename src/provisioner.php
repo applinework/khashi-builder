@@ -198,9 +198,9 @@ function provision_child_bot(int $ownerId, string $botToken): array
     $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
     $freeQuota    = max(0, (int) setting_get('free_trial_quota_toman', '0'));
 
-    // 2. Debit monthly fee from owner's wallet (unless super admin)
+    // 2. Debit monthly fee from owner's wallet
     $debited = false;
-    if ($monthlyPrice > 0 && $ownerId !== SUPER_ADMIN_ID) {
+    if ($monthlyPrice > 0) {
         $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_create', "راه‌اندازی ربات @{$botUsername} (اشتراک ۳۰ روزه)");
         if (!$debit['ok']) {
             return [
