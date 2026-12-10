@@ -468,15 +468,26 @@ if ($callbackQuery) {
                     ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
                 ],
                 [
-                    ['text' => '💰 تغییر تعرفه ماهانه', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
-                    ['text' => '💳 تنظیم شماره کارت', 'callback_data' => 'adm_set_card', 'style' => 'primary'],
+                    ['text' => '📢 پیام همگانی به ادمین‌ها', 'callback_data' => 'adm_bc_owners', 'style' => 'primary'],
+                    ['text' => '📣 پیام همگانی به همه کاربران', 'callback_data' => 'adm_bc_all', 'style' => 'primary'],
                 ],
                 [
-                    ['text' => '📦 افزودن بسته تایید خودکار', 'callback_data' => 'adm_add_pkg', 'style' => 'success'],
-                    ['text' => '💵 شارژ/کسر دستی کاربر', 'callback_data' => 'adm_adj_wallet', 'style' => 'success'],
+                    ['text' => '✉️ ارسال پیام به کاربر', 'callback_data' => 'adm_dm_user'],
+                    ['text' => '🚫 بن / آنبن کردن کاربر', 'callback_data' => 'adm_ban_toggle', 'style' => 'danger'],
                 ],
                 [
-                    ['text' => '📲 لینک وب‌هوک SMS من', 'callback_data' => 'adm_sms_link', 'style' => 'primary'],
+                    ['text' => '💰 افزایش/کاهش تعرفه ماهانه', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
+                    ['text' => '💵 افزایش/کاهش موجودی کاربر', 'callback_data' => 'adm_adj_wallet', 'style' => 'success'],
+                ],
+                [
+                    ['text' => '🎁 افزایش/کاهش سقف ربات', 'callback_data' => 'adm_adj_quota', 'style' => 'success'],
+                    ['text' => '📦 مدیریت بسته‌های تعرفه', 'callback_data' => 'adm_manage_pkgs', 'style' => 'primary'],
+                ],
+                [
+                    ['text' => '💳 تنظیم شماره کارت', 'callback_data' => 'adm_set_card'],
+                    ['text' => '📲 لینک وب‌هوک SMS من', 'callback_data' => 'adm_sms_link'],
+                ],
+                [
                     ['text' => '🔄 آپدیت هسته همه ربات‌ها', 'callback_data' => 'adm_sync_all'],
                 ],
                 [
@@ -1283,6 +1294,101 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        if ($cbData === 'adm_bc_owners') {
+            user_set_step($fromId, 'adm_await_bc_owners');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📢 <b>ارسال پیام همگانی به ادمین‌های سازنده ربات</b>\n\nمتن پیام (یا عکس همراه با کپشن) را ارسال کنید تا برای تمام ادمین‌هایی که ربات ساخته‌اند فرستاده شود:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_bc_all') {
+            user_set_step($fromId, 'adm_await_bc_all');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📣 <b>ارسال پیام همگانی به تمام کاربران ربات‌ساز</b>\n\nمتن پیام (یا عکس همراه با کپشن) را ارسال کنید:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_dm_user') {
+            user_set_step($fromId, 'adm_await_dm_user');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "✉️ <b>ارسال پیام خصوصی به یک کاربر</b>\n\nآیدی عددی کاربر را در خط اول و متن پیام را از خط دوم به بعد ارسال کنید:\n\n<code>123456789\nسلام، پیام شما اینجاست...</code>",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_ban_toggle') {
+            user_set_step($fromId, 'adm_await_ban_user');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🚫 <b>بن / آنبن کردن کاربر</b>\n\nآیدی عددی کاربر مورد نظر را ارسال کنید (اگر آزاد باشد بن می‌شود و اگر بن باشد آزاد/آنبن می‌شود):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_adj_quota') {
+            user_set_step($fromId, 'adm_await_adj_quota');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🎁 <b>افزایش یا کاهش سقف تایید خودکار یک ربات</b>\n\nیوزرنیم ربات (یا آیدی ردیف ربات) و مبلغ به تومان (مثبت برای افزایش، منفی برای کاهش) را با فاصله ارسال کنید:\nمثال: <code>@MyVpnBot 2000000</code>\nمثال کاهش: <code>@MyVpnBot -500000</code>",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_manage_pkgs') {
+            $pkgs = db()->query("SELECT * FROM quota_packages ORDER BY sort_order ASC, price_toman ASC")->fetchAll();
+            $rows = [];
+            foreach ($pkgs as $p) {
+                $st = (int) $p['is_active'] === 1 ? '✅' : '❌';
+                $rows[] = [[
+                    'text'          => "{$st} {$p['title']} | " . fmt_toman((int) $p['price_toman']),
+                    'callback_data' => 'adm_pkg_toggle_' . $p['id'],
+                ]];
+            }
+            $rows[] = [['text' => '➕ افزودن بسته جدید', 'callback_data' => 'adm_add_pkg', 'style' => 'success']];
+            $rows[] = [
+                ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'],
+                ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+            ];
+            tg_edit($chatId, $msgId, "📦 <b>مدیریت بسته‌های سقف تایید خودکار</b>\n\nبرای فعال یا غیرفعال کردن هر بسته روی آن بزنید:", ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_pkg_toggle_(\d+)$/', $cbData, $m)) {
+            $pId = (int) $m[1];
+            db()->prepare('UPDATE quota_packages SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?')->execute([$pId]);
+            $pkgs = db()->query("SELECT * FROM quota_packages ORDER BY sort_order ASC, price_toman ASC")->fetchAll();
+            $rows = [];
+            foreach ($pkgs as $p) {
+                $st = (int) $p['is_active'] === 1 ? '✅' : '❌';
+                $rows[] = [[
+                    'text'          => "{$st} {$p['title']} | " . fmt_toman((int) $p['price_toman']),
+                    'callback_data' => 'adm_pkg_toggle_' . $p['id'],
+                ]];
+            }
+            $rows[] = [['text' => '➕ افزودن بسته جدید', 'callback_data' => 'adm_add_pkg', 'style' => 'success']];
+            $rows[] = [
+                ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'],
+                ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+            ];
+            tg_edit($chatId, $msgId, "📦 <b>مدیریت بسته‌های سقف تایید خودکار</b>\n\n✅ وضعیت بسته تغییر کرد:", ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
         if ($cbData === 'adm_sync_all') {
             tg_send($chatId, '⏳ در حال دریافت آخرین نسخه khashi-bot و همگام‌سازی ربات‌های فعال...');
             exec('git -C ' . escapeshellarg(TEMPLATE_DIR) . ' pull 2>&1', $gitOut, $gitCode);
@@ -1543,6 +1649,123 @@ if ($step === 'await_update_token') {
 
 // Super Admin steps
 if ($isAdmin) {
+    if ($step === 'adm_await_bc_owners' || $step === 'adm_await_bc_all') {
+        user_set_step($fromId, 'none');
+        $onlyOwners = ($step === 'adm_await_bc_owners');
+        $targets = $onlyOwners
+            ? db()->query("SELECT DISTINCT owner_id FROM child_bots WHERE status != 'deleted'")->fetchAll(PDO::FETCH_COLUMN)
+            : db()->query("SELECT id FROM users WHERE is_banned = 0")->fetchAll(PDO::FETCH_COLUMN);
+
+        $photo = $message['photo'] ?? null;
+        $caption = trim((string) ($message['caption'] ?? ''));
+        $sent = 0;
+        $failed = 0;
+
+        foreach ($targets as $tid) {
+            $tid = (int) $tid;
+            if ($tid <= 0) {
+                continue;
+            }
+            if ($photo) {
+                $fileId = (string) end($photo)['file_id'];
+                $r = tg_call('sendPhoto', [
+                    'chat_id'    => $tid,
+                    'photo'      => $fileId,
+                    'caption'    => "📢 <b>پیام از مدیریت ربات‌ساز:</b>\n\n" . $caption,
+                    'parse_mode' => 'HTML',
+                ]);
+            } else {
+                $r = tg_send($tid, "📢 <b>پیام از مدیریت ربات‌ساز:</b>\n\n" . $text);
+            }
+            if (!empty($r['ok'])) {
+                $sent++;
+            } else {
+                $failed++;
+            }
+        }
+
+        $label = $onlyOwners ? 'ادمین‌های سازنده ربات' : 'تمام کاربران';
+        tg_send(
+            $chatId,
+            "✅ <b>ارسال همگانی به {$label} انجام شد!</b>\n\n🟢 ارسال موفق: <b>{$sent}</b>\n🔴 ناموفق: <b>{$failed}</b>",
+            ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]
+        );
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_dm_user') {
+        user_set_step($fromId, 'none');
+        $lines = explode("\n", $text, 2);
+        $targetId = parse_int_input($lines[0] ?? '');
+        $dmBody   = trim((string) ($lines[1] ?? ''));
+        if ($targetId <= 0 || $dmBody === '') {
+            tg_send($chatId, "❌ فرمت نامعتبر است. خط اول آیدی عددی و خط دوم متن پیام را بفرستید.", ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']]]]);
+            exit('OK');
+        }
+        $r = tg_send($targetId, "📩 <b>پیام از مدیریت ربات‌ساز:</b>\n\n" . h($dmBody), ['inline_keyboard' => [[['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]);
+        $resMsg = !empty($r['ok'])
+            ? "✅ پیام با موفقیت برای کاربر <code>{$targetId}</code> ارسال شد."
+            : '❌ خطا در ارسال پیام: ' . h((string) ($r['description'] ?? 'کاربر ربات را بلاک کرده است'));
+        tg_send($chatId, $resMsg, ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_ban_user') {
+        user_set_step($fromId, 'none');
+        $targetId = parse_int_input($text);
+        if ($targetId <= 0 || $targetId === SUPER_ADMIN_ID) {
+            tg_send($chatId, '❌ آیدی عددی نامعتبر است.', ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']]]]);
+            exit('OK');
+        }
+        $uRow = user_ensure($targetId);
+        $newBan = (int) $uRow['is_banned'] === 1 ? 0 : 1;
+        db()->prepare('UPDATE users SET is_banned = ? WHERE id = ?')->execute([$newBan, $targetId]);
+        $statusTxt = $newBan === 1 ? '🚫 کاربر بن (مسدود) شد.' : '✅ کاربر آنبن (رفع مسدودیت) شد.';
+        tg_send(
+            $chatId,
+            "{$statusTxt}\n👤 آیدی: <code>{$targetId}</code>",
+            ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]
+        );
+        tg_send($targetId, $newBan === 1 ? '⛔️ حساب کاربری شما توسط مدیریت مسدود شد.' : '✅ مسدودیت حساب شما توسط مدیریت برداشته شد.');
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_adj_quota') {
+        user_set_step($fromId, 'none');
+        $parts = preg_split('/\s+/', trim(normalize_digits($text)));
+        if (count($parts) < 2) {
+            tg_send($chatId, '❌ فرمت صحیح: <code>@BotUsername 2000000</code>', ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']]]]);
+            exit('OK');
+        }
+        $botKey = ltrim((string) $parts[0], '@');
+        $delta  = (int) $parts[1];
+        if (ctype_digit($botKey)) {
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([(int) $botKey]);
+        } else {
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE LOWER(bot_username) = LOWER(?) AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$botKey]);
+        }
+        $targetBot = $bStmt->fetch();
+        if (!$targetBot) {
+            tg_send($chatId, '❌ ربات مورد نظر یافت نشد.', ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']]]]);
+            exit('OK');
+        }
+        $newQ = max(0, (int) $targetBot['quota_remaining'] + $delta);
+        db()->prepare('UPDATE child_bots SET quota_remaining = ? WHERE id = ?')->execute([$newQ, (int) $targetBot['id']]);
+        db()->prepare(
+            "INSERT INTO quota_logs (child_bot_id, owner_id, event_type, amount_toman, quota_after, note)
+             VALUES (?, ?, 'admin_grant', ?, ?, 'تغییر دستی سقف توسط ادمین کل')"
+        )->execute([(int) $targetBot['id'], (int) $targetBot['owner_id'], $delta, $newQ]);
+        tg_send(
+            $chatId,
+            "✅ سقف تایید خودکار ربات <b>@{$targetBot['bot_username']}</b> به‌روزرسانی شد!\n📊 سقف جدید: <code>" . fmt_toman($newQ) . "</code>",
+            ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]
+        );
+        tg_send((int) $targetBot['owner_id'], "🎁 سقف تایید خودکار ربات <b>@{$targetBot['bot_username']}</b> توسط مدیریت تغییر یافت.\n📊 سقف فعلی: <code>" . fmt_toman($newQ) . "</code>");
+        exit('OK');
+    }
+
     if ($step === 'adm_await_monthly_price') {
         $val = parse_int_input($text);
         user_set_step($fromId, 'none');
