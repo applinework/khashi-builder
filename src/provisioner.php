@@ -131,6 +131,26 @@ PHP;
         mkdir($botDir . '/api', 0755, true);
     }
     copy(BUILDER_ROOT . '/src/sms_webhook_child.php', $botDir . '/api/sms_webhook.php');
+
+    // Preserve full /bots/{slug} path inside child bot's customization.php SMS view
+    $customFile = $botDir . '/customization.php';
+    if (is_file($customFile)) {
+        $customCode = (string) file_get_contents($customFile);
+        $patched = str_replace(
+            [
+                "\$domainClean = explode('/', \$domainClean)[0];",
+                "\$webhookUrl = \"https://{\$domainClean}/api/sms_webhook?secret={\$secret}\";",
+            ],
+            [
+                "// Keep full subpath for KhashiBuilder child bots",
+                "\$webhookUrl = \"https://{\$domainClean}/api/sms_webhook.php?secret={\$secret}\";",
+            ],
+            $customCode
+        );
+        if ($patched !== $customCode) {
+            file_put_contents($customFile, $patched);
+        }
+    }
 }
 
 function provision_child_bot(int $ownerId, string $botToken): array

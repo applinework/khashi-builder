@@ -738,9 +738,56 @@ if ($callbackQuery) {
             . "<blockquote>💡 برای مشاهده راهنمای تصویری و مرحله‌به‌مرحله اتصال وب‌هوک در اپلیکیشن <b>MacroDroid</b>، روی دکمه آموزش زیر بزنید.</blockquote>";
         $kb = [
             'inline_keyboard' => [
-                [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $smsUrl]]],
-                [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => "bot_sms_guide_{$bot['id']}"]],
-                [['text' => '🔙 بازگشت', 'callback_data' => "bot_view_{$bot['id']}"]],
+                [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $smsUrl], 'style' => 'primary']],
+                [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => "bot_sms_guide_{$bot['id']}", 'style' => 'success']],
+                [['text' => '🔄 تولید لینک جدید (تغییر کلید امنیتی)', 'callback_data' => "bot_regen_sms_{$bot['id']}"]],
+                [
+                    ['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}"],
+                    ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+                ],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    // Regenerate unique SMS webhook secret for a child bot
+    if (preg_match('/^bot_regen_sms_(\d+)$/', $cbData, $m)) {
+        $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
+        if (!$bot) {
+            exit('OK');
+        }
+        $newSecret = bin2hex(random_bytes(16));
+        db()->prepare('UPDATE child_bots SET sms_secret = ? WHERE id = ?')->execute([$newSecret, (int) $bot['id']]);
+        try {
+            $childPdo = new PDO(
+                'mysql:host=' . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4",
+                (string) $bot['db_user'],
+                (string) $bot['db_pass'],
+                [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+            );
+            $childPdo->prepare('UPDATE setting SET sms_webhook_secret = ? WHERE 1')->execute([$newSecret]);
+        } catch (Throwable $e) {
+            error_log('Regen child sms_secret DB error: ' . $e->getMessage());
+        }
+
+        $smsUrl = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/api/sms_webhook.php?secret={$newSecret}";
+        $appUrl = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/app/";
+        $txt = "✅ <b>لینک وب‌هوک جدید و یکتا برای ربات @{$bot['bot_username']} ساخته شد!</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "📲 <b>لینک وب‌هوک جدید (اختصاصی شما):</b>\n"
+            . "<code>{$smsUrl}</code>\n\n"
+            . "📱 <b>لینک مینی‌اپ اختصاصی:</b>\n"
+            . "<code>{$appUrl}</code>\n\n"
+            . "⚠️ لینک قبلی باطل شد؛ لینک جدید را در MacroDroid جایگزین کنید.";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📋 کپی لینک وب‌هوک جدید', 'copy_text' => ['text' => $smsUrl], 'style' => 'primary']],
+                [['text' => '📖 آموزش اتصال با MacroDroid', 'callback_data' => "bot_sms_guide_{$bot['id']}", 'style' => 'success']],
+                [
+                    ['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}"],
+                    ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+                ],
             ],
         ];
         tg_edit($chatId, $msgId, $txt, $kb);
