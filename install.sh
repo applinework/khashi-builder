@@ -97,7 +97,23 @@ WEBHOOK_SECRET="$(openssl rand -hex 20)"
 SMS_SECRET="$(openssl rand -hex 16)"
 
 echo "[4/7] Sakht database madar (${DB_NAME}) va user Provisioner..."
-mysql -u root <<SQL
+MYSQL_CMD=()
+if mysql -u root -e "SELECT 1" >/dev/null 2>&1; then
+    MYSQL_CMD=(mysql -u root)
+elif [[ -f /etc/mysql/debian.cnf ]] && mysql --defaults-file=/etc/mysql/debian.cnf -e "SELECT 1" >/dev/null 2>&1; then
+    MYSQL_CMD=(mysql --defaults-file=/etc/mysql/debian.cnf)
+else
+    read -rsp "Password MySQL root ra vared konid: " MYSQL_ROOT_PASS
+    echo ""
+    export MYSQL_PWD="$MYSQL_ROOT_PASS"
+    if ! mysql -u root -e "SELECT 1" >/dev/null 2>&1; then
+        echo -e "\033[31m[ERROR]\033[0m Password MySQL root eshtebah ast."
+        exit 1
+    fi
+    MYSQL_CMD=(mysql -u root)
+fi
+
+"${MYSQL_CMD[@]}" <<SQL
 CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
 ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${DB_PASS}';
@@ -110,11 +126,12 @@ GRANT CREATE USER ON *.* TO '${PROV_USER}'@'localhost';
 FLUSH PRIVILEGES;
 SQL
 
-mysql -u root "$DB_NAME" < "$INSTALL_DIR/schema.sql"
-mysql -u root "$DB_NAME" -e "
+"${MYSQL_CMD[@]}" "$DB_NAME" < "$INSTALL_DIR/schema.sql"
+"${MYSQL_CMD[@]}" "$DB_NAME" -e "
     UPDATE settings SET v = '${MONTHLY_PRICE}' WHERE k = 'monthly_price_toman';
     UPDATE settings SET v = '${SMS_SECRET}' WHERE k = 'sms_webhook_secret';
 "
+unset MYSQL_PWD || true
 
 # Write config.php
 cat > "$INSTALL_DIR/config.php" <<PHP
