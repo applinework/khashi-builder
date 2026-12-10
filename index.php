@@ -242,6 +242,45 @@ function render_macrodroid_guide(string $smsUrl, string $botLabel, bool $include
     return $guide;
 }
 
+function render_iphone_shortcuts_guide(string $smsUrl, string $botLabel, bool $includeMultiWebhookNote = false): string
+{
+    $guide = "🍎 <b>آموزش کامل و مرحله‌به‌مرحله اتصال وب‌هوک با آیفون (Shortcuts)</b>\n"
+        . "🤖 ربات: <b>{$botLabel}</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n\n"
+        . "1️⃣ <b>باز کردن برنامه Shortcuts:</b>\n"
+        . "اپلیکیشن پیش‌فرض <b>Shortcuts</b> آیفون را باز کنید و به تب پایین <b>Automation (اتوماسیون)</b> بروید.\n\n"
+        . "2️⃣ <b>ساخت اتوماسیون پیامک:</b>\n"
+        . "▫️ روی <b>+</b> (گوشه بالا) بزنید و گزینه <b>Message</b> را انتخاب کنید.\n"
+        . "▫️ در کادر <b>Message Contains</b> کلمه <code>واریز</code> را بنویسید (یا در بخش <b>Sender</b> شماره سرشماره بانک خود را انتخاب کنید).\n"
+        . "▫️ گزینه <b>Run Immediately</b> را فعال کنید (و <b>Notify When Run</b> را خاموش کنید).\n"
+        . "▫️ روی <b>Next</b> و سپس <b>New Blank Automation</b> بزنید.\n\n"
+        . "3️⃣ <b>افزودن اکشن ارسال به وب‌هوک:</b>\n"
+        . "▫️ روی <b>Add Action</b> بزنید و عبارت <code>Get Contents of URL</code> را جستجو و انتخاب کنید.\n\n"
+        . "4️⃣ <b>تنظیم لینک وب‌هوک اختصاصی:</b>\n"
+        . "▫️ روی کلمه <b>URL</b> بزنید و لینک اختصاصی زیر را جای‌گذاری کنید:\n"
+        . "<code>{$smsUrl}</code>\n\n"
+        . "5️⃣ <b>تنظیم متد و بدنه JSON:</b>\n"
+        . "▫️ روی فلش کوچک کنار URL بزنید تا گزینه‌ها باز شود:\n"
+        . "▫️ گزینه <b>Method</b> را روی <b>POST</b> بگذارید.\n"
+        . "▫️ گزینه <b>Request Body</b> را روی <b>JSON</b> بگذارید.\n"
+        . "▫️ روی <b>Add new field</b> ⬅️ <b>Text</b> بزنید:\n"
+        . "   • در قسمت <b>Key</b> بنویسید: <code>text</code>\n"
+        . "   • در قسمت <b>Text</b> (مقدار) از نوار بالای کیبورد متغیر <b>Shortcut Input</b> را انتخاب کنید.\n\n"
+        . "6️⃣ <b>ذخیره و اتمام:</b>\n"
+        . "روی <b>Done</b> بزنید. از این لحظه هر پیامک واریزی که به آیفون شما برسد، به‌صورت کاملاً خودکار فاکتور را تایید می‌کند.\n\n"
+        . "<blockquote>💡 <b>نکات مهم آیفون:</b>\n"
+        . "• اجرای کاملاً خودکار (<code>Run Immediately</code>) روی <b>iOS 17 و بالاتر</b> فعال است.\n"
+        . "• اگر پیامک بانک شما به جای کلمه «واریز» از علامت <code>+</code> استفاده می‌کند، یک اتوماسیون مشابه با کلمه <code>+</code> یا با انتخاب سرشماره بانک در <b>Sender</b> بسازید.\n"
+        . "• از دکمه زیر می‌توانید لینک وب‌هوک را با یک لمس کپی کنید.</blockquote>";
+
+    if ($includeMultiWebhookNote) {
+        $guide .= "\n\n<blockquote>🔀 <b>استفاده همزمان کنار ربات اصلی خشی نت:</b>\n"
+            . "کافی است داخل <b>همان اتوماسیون</b> یک اکشن <code>Get Contents of URL</code> دوم با لینک بالا و همان تنظیمات (POST / JSON / text = Shortcut Input) اضافه کنید تا هر دو ربات همزمان کار کنند.</blockquote>";
+    }
+
+    return $guide;
+}
+
 function get_owned_bot(int $botId, int $userId, bool $isAdmin): ?array
 {
     $stmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
@@ -856,7 +895,10 @@ if ($callbackQuery) {
         $kb = [
             'inline_keyboard' => [
                 [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $smsUrl], 'style' => 'primary']],
-                [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => "bot_sms_guide_{$bot['id']}", 'style' => 'success']],
+                [
+                    ['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => "bot_sms_guide_{$bot['id']}", 'style' => 'success'],
+                    ['text' => '🍎 آموزش آیفون (Shortcuts)', 'callback_data' => "bot_ios_guide_{$bot['id']}", 'style' => 'primary'],
+                ],
                 [['text' => '🔄 تولید لینک جدید (تغییر کلید امنیتی)', 'callback_data' => "bot_regen_sms_{$bot['id']}"]],
                 [
                     ['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}"],
@@ -865,6 +907,29 @@ if ($callbackQuery) {
             ],
         ];
         tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    // Step-by-step iPhone Shortcuts Guide for Child Bot
+    if (preg_match('/^bot_ios_guide_(\d+)$/', $cbData, $m)) {
+        $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
+        if (!$bot) {
+            exit('OK');
+        }
+        $smsUrl   = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/api/sms_webhook.php?secret={$bot['sms_secret']}";
+        $guideTxt = render_iphone_shortcuts_guide($smsUrl, '@' . (string) $bot['bot_username'], false);
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📋 کپی لینک وب‌هوک اختصاصی', 'copy_text' => ['text' => $smsUrl], 'style' => 'primary']],
+                [['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => "bot_sms_guide_{$bot['id']}"]],
+                [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => "bot_quota_{$bot['id']}", 'style' => 'success']],
+                [
+                    ['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}"],
+                    ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+                ],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $guideTxt, $kb);
         exit('OK');
     }
 
@@ -1076,11 +1141,28 @@ if ($callbackQuery) {
             $txt      = render_macrodroid_guide($url, '@' . BOT_USERNAME . ' (ربات مادر)', true);
             $kb       = [
                 'inline_keyboard' => [
-                    [['text' => '📋 کپی لینک وب‌هوک ربات مادر', 'copy_text' => ['text' => $url]]],
+                    [['text' => '📋 کپی لینک وب‌هوک ربات مادر', 'copy_text' => ['text' => $url], 'style' => 'primary']],
                     [['text' => '📋 کپی بدنه JSON (برای MacroDroid)', 'copy_text' => ['text' => $jsonBody]]],
+                    [['text' => '🍎 آموزش اتصال با آیفون (Shortcuts)', 'callback_data' => 'adm_sms_ios', 'style' => 'success']],
+                    [['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']],
                 ],
             ];
-            tg_send($chatId, $txt, $kb);
+            tg_edit($chatId, $msgId, $txt, $kb);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_sms_ios') {
+            $sec = setting_get('sms_webhook_secret', '');
+            $url = 'https://' . BUILDER_DOMAIN . '/api/sms_webhook.php?secret=' . $sec;
+            $txt = render_iphone_shortcuts_guide($url, '@' . BOT_USERNAME . ' (ربات مادر)', true);
+            $kb  = [
+                'inline_keyboard' => [
+                    [['text' => '📋 کپی لینک وب‌هوک ربات مادر', 'copy_text' => ['text' => $url], 'style' => 'primary']],
+                    [['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => 'adm_sms_link']],
+                    [['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel']],
+                ],
+            ];
+            tg_edit($chatId, $msgId, $txt, $kb);
             exit('OK');
         }
     }
@@ -1215,9 +1297,12 @@ if ($step === 'await_new_bot_token') {
         . "💡 برای فعال شدن تایید خودکار پیامک بانک، یک بسته «سقف تایید خودکار» از دکمه زیر تهیه کنید.";
     $kb = [
         'inline_keyboard' => [
-            [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']]]],
-            [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => 'bot_sms_guide_' . $res['bot_id']]],
-            [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => 'bot_quota_' . $res['bot_id']]],
+            [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']], 'style' => 'primary']],
+            [
+                ['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => 'bot_sms_guide_' . $res['bot_id'], 'style' => 'success'],
+                ['text' => '🍎 آموزش آیفون (Shortcuts)', 'callback_data' => 'bot_ios_guide_' . $res['bot_id'], 'style' => 'primary'],
+            ],
+            [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => 'bot_quota_' . $res['bot_id'], 'style' => 'success']],
             [['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id']]],
         ],
     ];
