@@ -1011,7 +1011,8 @@ if ($callbackQuery) {
                 (string) $bot['db_pass'],
                 [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
             );
-            $childPdo->prepare('UPDATE setting SET sms_webhook_secret = ? WHERE 1')->execute([$newSecret]);
+            $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', 'sms_webhook_secret', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
+                ->execute([$newSecret]);
         } catch (Throwable $e) {
             error_log('Regen child sms_secret DB error: ' . $e->getMessage());
         }

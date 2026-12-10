@@ -188,8 +188,9 @@ function import_child_bot_backup(array $bot, string $fileId, string $fileName): 
             (string) $bot['db_pass'],
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
         );
-        $childPdo->prepare("UPDATE setting SET sms_webhook_secret = ?, sms_autoverify_enabled = '1' WHERE 1")
-            ->execute([(string) $bot['sms_secret']]);
+        $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
+        $cfgStmt->execute(['sms_webhook_secret', (string) $bot['sms_secret']]);
+        $cfgStmt->execute(['sms_autoverify_enabled', '1']);
 
         $admCheck = $childPdo->prepare('SELECT 1 FROM admin WHERE id_admin = ? LIMIT 1');
         $admCheck->execute([(string) $bot['owner_id']]);

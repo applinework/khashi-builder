@@ -220,6 +220,8 @@ function provision_child_bot(int $ownerId, string $botToken): array
     $expiresAt = date('Y-m-d H:i:s', strtotime('+30 days'));
     $botDir    = BOTS_DIR . '/' . $slug;
 
+    $childBotId = 0;
+
     try {
         // 3. Create isolated MySQL database & user
         $adminPdo = db_admin();
@@ -279,11 +281,13 @@ function provision_child_bot(int $ownerId, string $botToken): array
         $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
         exec($cmd, $tableOut, $tableCode);
 
-        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB
+        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB (KashiBot v2 config table)
         $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         ]);
-        $childPdo->prepare("UPDATE setting SET sms_webhook_secret = ?, sms_autoverify_enabled = '1' WHERE 1")->execute([$smsSecret]);
+        $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
+        $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
+        $cfgStmt->execute(['sms_autoverify_enabled', '1']);
 
         // Log free trial quota if granted
         if ($freeQuota > 0) {
@@ -303,6 +307,10 @@ function provision_child_bot(int $ownerId, string $botToken): array
             'expires_at'   => $expiresAt,
         ];
     } catch (Throwable $e) {
+        // Mark failed row as deleted so user can retry cleanly
+        if ($childBotId > 0) {
+            @db()->prepare("UPDATE child_bots SET status = 'deleted' WHERE id = ?")->execute([$childBotId]);
+        }
         // Refund wallet if provisioning failed after debit
         if ($debited) {
             wallet_credit($ownerId, $monthlyPrice, 'admin_adjust', "بازگشت وجه به دلیل خطا در راه‌اندازی @{$botUsername}");
