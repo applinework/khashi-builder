@@ -1,0 +1,380 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Child Bot Provisioner:
+ * - Validates Telegram token
+ * - Creates isolated MySQL database & user
+ * - Copies KashiBot template (symlinking read-only vendor/)
+ * - Writes child config.php, builder_bridge.php, and quota-enforced api/sms_webhook.php
+ * - Initializes tables & sets Telegram webhook
+ * - Supports suspend, resume, token update, template sync, and deletion
+ */
+
+function rcopy_template(string $src, string $dst): void
+{
+    if (!is_dir($dst)) {
+        mkdir($dst, 0755, true);
+    }
+
+    $skipDirs = ['.git', '.github', 'install'];
+    $symlinkDirs = ['vendor'];
+
+    $items = scandir($src);
+    if ($items === false) {
+        return;
+    }
+
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $srcPath = $src . '/' . $item;
+        $dstPath = $dst . '/' . $item;
+
+        if (is_dir($srcPath)) {
+            if (in_array($item, $skipDirs, true)) {
+                continue;
+            }
+            if (in_array($item, $symlinkDirs, true)) {
+                if (!file_exists($dstPath) && !is_link($dstPath)) {
+                    @symlink($srcPath, $dstPath);
+                }
+                continue;
+            }
+            rcopy_template($srcPath, $dstPath);
+        } else {
+            if ($item === 'install.sh') {
+                continue;
+            }
+            copy($srcPath, $dstPath);
+        }
+    }
+}
+
+function rrmdir_safe(string $dir): void
+{
+    if (!is_dir($dir) || str_contains($dir, '..')) {
+        return;
+    }
+    $items = scandir($dir);
+    if ($items === false) {
+        return;
+    }
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $path = $dir . '/' . $item;
+        if (is_link($path) || is_file($path)) {
+            @unlink($path);
+        } elseif (is_dir($path)) {
+            rrmdir_safe($path);
+        }
+    }
+    @rmdir($dir);
+}
+
+function write_child_config_files(array $bot): void
+{
+    $botDir = BOTS_DIR . '/' . $bot['slug'];
+    $domainHost = BUILDER_DOMAIN . '/bots/' . $bot['slug'];
+
+    $configPhp = <<<PHP
+<?php
+\$request_exec_timeout = null;
+\$dbhost = '{$bot['db_host']}';
+\$dbname = '{$bot['db_name']}';
+\$usernamedb = '{$bot['db_user']}';
+\$passworddb = '{$bot['db_pass']}';
+\$options = [
+    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::ATTR_EMULATE_PREPARES => false,
+];
+\$dsn = "mysql:host=\$dbhost;dbname=\$dbname;charset=utf8mb4";
+try {
+    \$pdo = new PDO(\$dsn, \$usernamedb, \$passworddb, \$options);
+    \$pdo->exec("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci");
+} catch (\\PDOException \$e) {
+    error_log("Database connection failed: " . \$e->getMessage());
+    die("error: database connection failed");
+}
+\$APIKEY = '{$bot['bot_token']}';
+\$adminnumber = '{$bot['owner_id']}';
+\$domainhosts = '{$domainHost}';
+\$usernamebot = '{$bot['bot_username']}';
+PHP;
+    file_put_contents($botDir . '/config.php', $configPhp);
+
+    $masterHost  = addslashes(DB_HOST);
+    $masterName  = addslashes(DB_NAME);
+    $masterUser  = addslashes(DB_USER);
+    $masterPass  = addslashes(DB_PASS);
+    $masterToken = addslashes(BOT_TOKEN);
+    $childId     = (int) $bot['id'];
+
+    $bridgePhp = <<<PHP
+<?php
+declare(strict_types=1);
+define('BUILDER_CHILD_BOT_ID', {$childId});
+define('BUILDER_MASTER_DB_HOST', '{$masterHost}');
+define('BUILDER_MASTER_DB_NAME', '{$masterName}');
+define('BUILDER_MASTER_DB_USER', '{$masterUser}');
+define('BUILDER_MASTER_DB_PASS', '{$masterPass}');
+define('BUILDER_MASTER_BOT_TOKEN', '{$masterToken}');
+PHP;
+    file_put_contents($botDir . '/builder_bridge.php', $bridgePhp);
+
+    // Inject quota-enforced SMS webhook
+    if (!is_dir($botDir . '/api')) {
+        mkdir($botDir . '/api', 0755, true);
+    }
+    copy(BUILDER_ROOT . '/src/sms_webhook_child.php', $botDir . '/api/sms_webhook.php');
+}
+
+function provision_child_bot(int $ownerId, string $botToken): array
+{
+    $botToken = trim($botToken);
+    if (!is_valid_bot_token_format($botToken)) {
+        return ['ok' => false, 'error' => 'فرمت توکن ربات معتبر نیست.'];
+    }
+
+    if (!is_dir(TEMPLATE_DIR) || !is_file(TEMPLATE_DIR . '/index.php')) {
+        return ['ok' => false, 'error' => 'قالب khashi-bot روی سرور یافت نشد. با ادمین کل تماس بگیرید.'];
+    }
+
+    // 1. Validate token via Telegram getMe
+    $me = tg_call_with_token($botToken, 'getMe');
+    if (empty($me['ok']) || empty($me['result']['id']) || empty($me['result']['username'])) {
+        return ['ok' => false, 'error' => 'توکن نامعتبر است یا تلگرام پاسخ نداد: ' . ($me['description'] ?? 'Unknown')];
+    }
+
+    $botTgId     = (int) $me['result']['id'];
+    $botUsername = (string) $me['result']['username'];
+    $botName     = (string) ($me['result']['first_name'] ?? $botUsername);
+
+    // Prevent registering the Master Bot itself
+    if (strtolower($botUsername) === strtolower(BOT_USERNAME)) {
+        return ['ok' => false, 'error' => 'امکان ثبت توکن ربات مادر وجود ندارد.'];
+    }
+
+    // Check duplicate active bot
+    $dup = db()->prepare("SELECT id, status FROM child_bots WHERE bot_tg_id = ? LIMIT 1");
+    $dup->execute([$botTgId]);
+    $existing = $dup->fetch();
+    if ($existing && $existing['status'] !== 'deleted') {
+        return ['ok' => false, 'error' => 'این ربات قبلاً در سیستم ثبت شده است.'];
+    }
+
+    // Check max bots per user
+    $maxBots = max(1, (int) setting_get('max_bots_per_user', '5'));
+    $cntStmt = db()->prepare("SELECT COUNT(*) FROM child_bots WHERE owner_id = ? AND status != 'deleted'");
+    $cntStmt->execute([$ownerId]);
+    if ((int) $cntStmt->fetchColumn() >= $maxBots && $ownerId !== SUPER_ADMIN_ID) {
+        return ['ok' => false, 'error' => "حداکثر تعداد ربات مجاز برای هر کاربر ({$maxBots} ربات) تکمیل شده است."];
+    }
+
+    $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
+    $freeQuota    = max(0, (int) setting_get('free_trial_quota_toman', '0'));
+
+    // 2. Debit monthly fee from owner's wallet (unless super admin)
+    $debited = false;
+    if ($monthlyPrice > 0 && $ownerId !== SUPER_ADMIN_ID) {
+        $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_create', "راه‌اندازی ربات @{$botUsername} (اشتراک ۳۰ روزه)");
+        if (!$debit['ok']) {
+            return [
+                'ok'      => false,
+                'error'   => 'موجودی کیف پول شما کافی نیست. هزینه راه‌اندازی ماهانه: ' . fmt_toman($monthlyPrice) . ' | موجودی فعلی: ' . fmt_toman($debit['balance']),
+                'no_fund' => true,
+            ];
+        }
+        $debited = true;
+    }
+
+    $slug      = 'bot_' . $botTgId;
+    $dbName    = 'kb_' . $botTgId;
+    $dbUser    = 'kbu_' . $botTgId;
+    $dbPass    = bin2hex(random_bytes(16));
+    $smsSecret = bin2hex(random_bytes(16));
+    $expiresAt = date('Y-m-d H:i:s', strtotime('+30 days'));
+    $botDir    = BOTS_DIR . '/' . $slug;
+
+    try {
+        // 3. Create isolated MySQL database & user
+        $adminPdo = db_admin();
+        $adminPdo->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $adminPdo->exec("CREATE USER IF NOT EXISTS '{$dbUser}'@'localhost' IDENTIFIED BY '{$dbPass}'");
+        $adminPdo->exec("ALTER USER '{$dbUser}'@'localhost' IDENTIFIED BY '{$dbPass}'");
+        $adminPdo->exec("GRANT ALL PRIVILEGES ON `{$dbName}`.* TO '{$dbUser}'@'localhost'");
+        $adminPdo->exec("FLUSH PRIVILEGES");
+
+        // 4. Insert or re-activate row in child_bots
+        if ($existing && $existing['status'] === 'deleted') {
+            $upd = db()->prepare(
+                "UPDATE child_bots
+                 SET owner_id = ?, bot_username = ?, bot_name = ?, bot_token = ?,
+                     slug = ?, db_name = ?, db_user = ?, db_pass = ?, sms_secret = ?,
+                     status = 'active', expires_at = ?, auto_renew = 1, expiry_notified_stage = 0,
+                     quota_remaining = ?, auto_backup_enabled = 1
+                 WHERE id = ?"
+            );
+            $upd->execute([$ownerId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota, (int) $existing['id']]);
+            $childBotId = (int) $existing['id'];
+        } else {
+            $ins = db()->prepare(
+                "INSERT INTO child_bots
+                 (owner_id, bot_tg_id, bot_username, bot_name, bot_token, slug, db_name, db_user, db_pass, sms_secret, status, expires_at, quota_remaining)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)"
+            );
+            $ins->execute([$ownerId, $botTgId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota]);
+            $childBotId = (int) db()->lastInsertId();
+        }
+
+        // 5. Copy KashiBot template & write config + bridge + quota webhook
+        if (is_dir($botDir)) {
+            rrmdir_safe($botDir);
+        }
+        rcopy_template(TEMPLATE_DIR, $botDir);
+
+        $botData = [
+            'id'           => $childBotId,
+            'owner_id'     => $ownerId,
+            'bot_username' => $botUsername,
+            'bot_token'    => $botToken,
+            'slug'         => $slug,
+            'db_host'      => DB_HOST,
+            'db_name'      => $dbName,
+            'db_user'      => $dbUser,
+            'db_pass'      => $dbPass,
+        ];
+        write_child_config_files($botData);
+
+        // Ensure writable storage/cache
+        if (!is_dir($botDir . '/storage/cache')) {
+            @mkdir($botDir . '/storage/cache', 0775, true);
+        }
+
+        // 6. Run child bot's table.php to create tables & set Telegram webhook
+        $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
+        exec($cmd, $tableOut, $tableCode);
+
+        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB
+        $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        ]);
+        $childPdo->prepare("UPDATE setting SET sms_webhook_secret = ?, sms_autoverify_enabled = '1' WHERE 1")->execute([$smsSecret]);
+
+        // Log free trial quota if granted
+        if ($freeQuota > 0) {
+            db()->prepare(
+                "INSERT INTO quota_logs (child_bot_id, owner_id, event_type, amount_toman, quota_after, note)
+                 VALUES (?, ?, 'admin_grant', ?, ?, 'سهمیه هدیه راه‌اندازی')"
+            )->execute([$childBotId, $ownerId, $freeQuota, $freeQuota]);
+        }
+
+        return [
+            'ok'           => true,
+            'bot_id'       => $childBotId,
+            'bot_username' => $botUsername,
+            'slug'         => $slug,
+            'sms_url'      => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/api/sms_webhook.php?secret={$smsSecret}",
+            'miniapp_url'  => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/app/",
+            'expires_at'   => $expiresAt,
+        ];
+    } catch (Throwable $e) {
+        // Refund wallet if provisioning failed after debit
+        if ($debited) {
+            wallet_credit($ownerId, $monthlyPrice, 'admin_adjust', "بازگشت وجه به دلیل خطا در راه‌اندازی @{$botUsername}");
+        }
+        error_log('Provision failed: ' . $e->getMessage());
+        return ['ok' => false, 'error' => 'خطا در راه‌اندازی ربات: ' . $e->getMessage()];
+    }
+}
+
+function suspend_child_bot(array $bot, string $newStatus = 'suspended'): void
+{
+    tg_call_with_token((string) $bot['bot_token'], 'deleteWebhook');
+    db()->prepare('UPDATE child_bots SET status = ? WHERE id = ?')->execute([$newStatus, (int) $bot['id']]);
+}
+
+function resume_child_bot(array $bot): array
+{
+    $botDir = BOTS_DIR . '/' . $bot['slug'];
+    if (!is_dir($botDir)) {
+        return ['ok' => false, 'error' => 'پوشه ربات یافت نشد.'];
+    }
+    $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
+    exec($cmd, $out, $code);
+    db()->prepare("UPDATE child_bots SET status = 'active' WHERE id = ?")->execute([(int) $bot['id']]);
+    return ['ok' => true];
+}
+
+function update_child_bot_token(array $bot, string $newToken): array
+{
+    $newToken = trim($newToken);
+    if (!is_valid_bot_token_format($newToken)) {
+        return ['ok' => false, 'error' => 'فرمت توکن جدید معتبر نیست.'];
+    }
+    $me = tg_call_with_token($newToken, 'getMe');
+    if (empty($me['ok']) || empty($me['result']['id'])) {
+        return ['ok' => false, 'error' => 'توکن جدید نامعتبر است.'];
+    }
+    if ((int) $me['result']['id'] !== (int) $bot['bot_tg_id']) {
+        return ['ok' => false, 'error' => 'توکن جدید متعلق به ربات دیگری است. برای ربات جدید از بخش «ساخت ربات جدید» اقدام کنید.'];
+    }
+
+    $newUsername = (string) ($me['result']['username'] ?? $bot['bot_username']);
+    db()->prepare('UPDATE child_bots SET bot_token = ?, bot_username = ? WHERE id = ?')
+        ->execute([$newToken, $newUsername, (int) $bot['id']]);
+
+    $bot['bot_token']    = $newToken;
+    $bot['bot_username'] = $newUsername;
+    $bot['db_host']      = DB_HOST;
+    write_child_config_files($bot);
+
+    if ($bot['status'] === 'active') {
+        resume_child_bot($bot);
+    }
+    return ['ok' => true, 'bot_username' => $newUsername];
+}
+
+function delete_child_bot(array $bot): void
+{
+    tg_call_with_token((string) $bot['bot_token'], 'deleteWebhook');
+    $botDir = BOTS_DIR . '/' . $bot['slug'];
+    if (is_dir($botDir)) {
+        rrmdir_safe($botDir);
+    }
+    try {
+        $adminPdo = db_admin();
+        $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $bot['db_name']);
+        $dbUser = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $bot['db_user']);
+        if ($dbName !== '') {
+            $adminPdo->exec("DROP DATABASE IF EXISTS `{$dbName}`");
+        }
+        if ($dbUser !== '') {
+            $adminPdo->exec("DROP USER IF EXISTS '{$dbUser}'@'localhost'");
+            $adminPdo->exec("FLUSH PRIVILEGES");
+        }
+    } catch (Throwable $e) {
+        error_log('Drop child DB error: ' . $e->getMessage());
+    }
+    db()->prepare("UPDATE child_bots SET status = 'deleted' WHERE id = ?")->execute([(int) $bot['id']]);
+}
+
+function sync_template_to_child_bot(array $bot): array
+{
+    $botDir = BOTS_DIR . '/' . $bot['slug'];
+    if (!is_dir($botDir) || !is_dir(TEMPLATE_DIR)) {
+        return ['ok' => false, 'error' => 'پوشه ربات یا قالب یافت نشد.'];
+    }
+    rcopy_template(TEMPLATE_DIR, $botDir);
+    $bot['db_host'] = DB_HOST;
+    write_child_config_files($bot);
+    if ($bot['status'] === 'active') {
+        $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
+        exec($cmd);
+    }
+    return ['ok' => true];
+}

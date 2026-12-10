@@ -1,0 +1,10 @@
+Options -Indexes
+
+<FilesMatch "^(config\.php|config\.example\.php|schema\.sql|install\.sh|README\.md|\.gitignore|error_log)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(src|cron|storage|backups|template)/ - [F,L]
+</IfModule>

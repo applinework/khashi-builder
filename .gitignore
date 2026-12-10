@@ -1,0 +1,8 @@
+config.php
+bots/
+template/
+storage/
+backups/
+*.log
+error_log
+.DS_Store

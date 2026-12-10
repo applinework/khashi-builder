@@ -1,0 +1,137 @@
+<?php
+/**
+ * KhashiBuilder — Unified Master Cron Runner (Run every minute via crontab)
+ *
+ * Responsibilities:
+ * 1. Expire old unpaid wallet charge invoices
+ * 2. Check child bot monthly subscriptions (3d/1d warnings, auto-renew from wallet, or suspend)
+ * 3. Run scheduled auto-backups for child bots and send .sql.gz directly to owners
+ * 4. Dispatch KashiBot internal cronbot/run.php for all active child bots
+ */
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('CLI only');
+}
+
+date_default_timezone_set('Asia/Tehran');
+
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../src/db.php';
+require_once __DIR__ . '/../src/telegram.php';
+require_once __DIR__ . '/../src/helpers.php';
+require_once __DIR__ . '/../src/provisioner.php';
+require_once __DIR__ . '/../src/backup.php';
+
+if (!is_dir(STORAGE_DIR)) {
+    @mkdir(STORAGE_DIR, 0775, true);
+}
+
+$lockFh = fopen(STORAGE_DIR . '/master_cron.lock', 'c+');
+if (!$lockFh || !flock($lockFh, LOCK_EX | LOCK_NB)) {
+    exit(0);
+}
+
+try {
+    // 1. Expire unpaid wallet invoices
+    $expInvs = db()->query("SELECT * FROM wallet_invoices WHERE status = 'pending' AND expires_at < NOW()")->fetchAll();
+    foreach ($expInvs as $inv) {
+        db()->prepare("UPDATE wallet_invoices SET status = 'expired' WHERE id = ?")->execute([(int) $inv['id']]);
+        tg_send(
+            (int) $inv['user_id'],
+            "⌛ مهلت پرداخت فاکتور شارژ کیف پول <code>{$inv['order_code']}</code> به پایان رسید و باطل شد."
+        );
+    }
+
+    // 2. Monthly Subscription Lifecycle (Warnings, Auto-Renew, Suspend)
+    $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
+    $bots = db()->query("SELECT * FROM child_bots WHERE status = 'active'")->fetchAll();
+
+    foreach ($bots as $bot) {
+        $botId   = (int) $bot['id'];
+        $ownerId = (int) $bot['owner_id'];
+        $expTs   = strtotime((string) $bot['expires_at']);
+        $remSec  = $expTs - time();
+        $stage   = (int) $bot['expiry_notified_stage'];
+
+        // Expired!
+        if ($remSec <= 0) {
+            if ((int) $bot['auto_renew'] === 1 && $monthlyPrice > 0) {
+                $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_renew', "تمدید خودکار ۱ ماهه ربات @{$bot['bot_username']}", $botId);
+                if ($debit['ok']) {
+                    $newExp = date('Y-m-d H:i:s', time() + (30 * 86400));
+                    db()->prepare('UPDATE child_bots SET expires_at = ?, expiry_notified_stage = 0 WHERE id = ?')->execute([$newExp, $botId]);
+                    tg_send(
+                        $ownerId,
+                        "✅ <b>تمدید خودکار موفق!</b>\n\n"
+                        . "اشتراک ماهانه ربات <b>@{$bot['bot_username']}</b> به‌صورت خودکار از کیف پول تمدید شد.\n"
+                        . "💰 مبلغ کسرشده: <code>" . fmt_toman($monthlyPrice) . "</code>\n"
+                        . "💳 موجودی باقی‌مانده: <code>" . fmt_toman($debit['balance']) . "</code>\n"
+                        . "⏳ اعتبار جدید تا: <code>{$newExp}</code>"
+                    );
+                    continue;
+                }
+            }
+
+            // Suspend expired bot
+            suspend_child_bot($bot, 'expired');
+            db()->prepare('UPDATE child_bots SET expiry_notified_stage = 3 WHERE id = ?')->execute([$botId]);
+            tg_send(
+                $ownerId,
+                "🔴 <b>اشتراک ماهانه ربات @{$bot['bot_username']} به پایان رسید!</b>\n\n"
+                . "ربات شما موقتاً متوقف شد (دیتابیس و اطلاعات شما کاملاً محفوظ است).\n"
+                . "برای فعال‌سازی مجدد، کیف پول را شارژ کرده و اشتراک ماهانه (<code>" . fmt_toman($monthlyPrice) . "</code>) را تمدید کنید.",
+                [
+                    'inline_keyboard' => [
+                        [['text' => '🔄 تمدید اشتراک ۱ ماهه', 'callback_data' => "bot_renew_{$botId}"]],
+                        [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']],
+                    ],
+                ]
+            );
+            continue;
+        }
+
+        // 1-day warning
+        if ($remSec <= 86400 && $stage < 2) {
+            db()->prepare('UPDATE child_bots SET expiry_notified_stage = 2 WHERE id = ?')->execute([$botId]);
+            tg_send(
+                $ownerId,
+                "⚠️ <b>کمتر از ۲۴ ساعت تا پایان اشتراک ربات @{$bot['bot_username']}!</b>\n\n"
+                . "لطفاً اطمینان حاصل کنید حداقل <code>" . fmt_toman($monthlyPrice) . "</code> در کیف پول ربات‌ساز موجودی دارید تا ربات متوقف نشود.",
+                ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]]
+            );
+        } elseif ($remSec <= (3 * 86400) && $stage < 1) {
+            // 3-day warning
+            db()->prepare('UPDATE child_bots SET expiry_notified_stage = 1 WHERE id = ?')->execute([$botId]);
+            tg_send(
+                $ownerId,
+                "🔔 <b>یادآوری تمدید اشتراک ربات @{$bot['bot_username']}</b>\n\n"
+                . "۳ روز تا پایان اشتراک ماهانه باقی مانده است. هزینه تمدید: <code>" . fmt_toman($monthlyPrice) . "</code>",
+                ['inline_keyboard' => [[['text' => '🔄 تمدید همین الان', 'callback_data' => "bot_renew_{$botId}"]]]]
+            );
+        }
+
+        // 3. Scheduled Auto-Backup
+        if ((int) $bot['auto_backup_enabled'] === 1) {
+            $intervalSec = max(6, (int) $bot['auto_backup_hours']) * 3600;
+            $lastBkTs    = !empty($bot['last_backup_at']) ? strtotime((string) $bot['last_backup_at']) : 0;
+            if ((time() - $lastBkTs) >= $intervalSec) {
+                backup_child_bot($bot, true);
+            }
+        }
+
+        // 4. Dispatch KashiBot's own cronbot/run.php in non-blocking background
+        $cronScript = BOTS_DIR . '/' . $bot['slug'] . '/cronbot/run.php';
+        if (is_file($cronScript)) {
+            $cmd = sprintf('%s %s >/dev/null 2>&1 &', escapeshellcmd(PHP_CLI_BIN), escapeshellarg($cronScript));
+            exec($cmd);
+        }
+    }
+} catch (Throwable $e) {
+    error_log('master_cron error: ' . $e->getMessage());
+} finally {
+    flock($lockFh, LOCK_UN);
+    fclose($lockFh);
+}
