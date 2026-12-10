@@ -48,10 +48,21 @@ if [[ -z "$BOT_USERNAME" ]]; then
 fi
 echo -e "\033[32m[OK]\033[0m Robot madar shenasaei shod: @${BOT_USERNAME}"
 
-# Ensure required tools
-echo "[2/7] Barresi pish-niazha (git, curl, certbot)..."
-apt-get update -qq
-apt-get install -y -qq git curl unzip certbot python3-certbot-apache >/dev/null
+# Ensure required tools (only call apt-get if something is missing, and wait for dpkg lock)
+echo "[2/7] Barresi pish-niazha (git, curl, unzip, certbot)..."
+MISSING_PKGS=()
+command -v git >/dev/null 2>&1     || MISSING_PKGS+=(git)
+command -v curl >/dev/null 2>&1    || MISSING_PKGS+=(curl)
+command -v unzip >/dev/null 2>&1   || MISSING_PKGS+=(unzip)
+command -v certbot >/dev/null 2>&1 || MISSING_PKGS+=(certbot python3-certbot-apache)
+
+if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
+    echo "      Nasb pish-niazhaye kam: ${MISSING_PKGS[*]}..."
+    apt-get -o DPkg::Lock::Timeout=180 update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 install -y -qq "${MISSING_PKGS[@]}" >/dev/null
+else
+    echo -e "\033[32m[OK]\033[0m Hame pish-niazha az ghabl nasb hastand."
+fi
 
 # Prepare directory
 mkdir -p "$INSTALL_DIR"/{bots,backups,storage,template}
