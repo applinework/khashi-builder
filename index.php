@@ -138,14 +138,14 @@ function render_bot_detail(array $bot): array
 
     $kb = [
         'inline_keyboard' => [
-            [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => "bot_quota_{$id}"]],
-            [['text' => '🔄 تمدید اشتراک ۱ ماهه (' . fmt_toman($monthly) . ')', 'callback_data' => "bot_renew_{$id}"]],
+            [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => "bot_quota_{$id}", 'style' => 'primary']],
+            [['text' => '🔄 تمدید اشتراک ۱ ماهه (' . fmt_toman($monthly) . ')', 'callback_data' => "bot_renew_{$id}", 'style' => 'success']],
             [
                 ['text' => '🗄 بکاپ فوری الان', 'callback_data' => "bot_backup_now_{$id}"],
                 ['text' => '⏰ تنظیمات بکاپ خودکار', 'callback_data' => "bot_backup_cfg_{$id}"],
             ],
             [
-                ['text' => '🔗 لینک وب‌هوک SMS و مینی‌اپ', 'callback_data' => "bot_links_{$id}"],
+                ['text' => '🔗 لینک وب‌هوک SMS و مینی‌اپ', 'callback_data' => "bot_links_{$id}", 'style' => 'primary'],
                 ['text' => '🔁 تمدید خودکار: ' . ((int) $bot['auto_renew'] === 1 ? 'روشن' : 'خاموش'), 'callback_data' => "bot_autorenew_{$id}"],
             ],
             [
@@ -153,7 +153,7 @@ function render_bot_detail(array $bot): array
                 $togglePower,
             ],
             [
-                ['text' => '🗑 حذف کامل ربات', 'callback_data' => "bot_del_ask_{$id}"],
+                ['text' => '🗑 حذف کامل ربات', 'callback_data' => "bot_del_ask_{$id}", 'style' => 'danger'],
                 ['text' => '🔙 لیست ربات‌ها', 'callback_data' => 'my_bots'],
             ],
         ],
@@ -407,20 +407,111 @@ if ($callbackQuery) {
         }
         $pkgs = db()->query("SELECT * FROM quota_packages WHERE is_active = 1 ORDER BY sort_order ASC, price_toman ASC")->fetchAll();
         $rows = [];
-        foreach ($pkgs as $p) {
+        foreach ($pkgs as $idx => $p) {
+            $style = ($idx % 2 === 1) ? 'success' : 'primary';
             $rows[] = [[
-                'text'          => "{$p['title']} — " . fmt_toman((int) $p['price_toman']),
+                'text'          => "{$p['title']}  •  " . fmt_toman((int) $p['price_toman']),
                 'callback_data' => "buy_quota_{$bot['id']}_{$p['id']}",
+                'style'         => $style,
             ]];
         }
-        $rows[] = [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']];
+        $rows[] = [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success']];
         $rows[] = [['text' => '🔙 بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}"]];
 
-        $txt = "📦 <b>خرید بسته سقف تایید خودکار پیامک</b>\n\n"
+        $txt = "📦 <b>خرید بسته سقف تایید خودکار پیامک</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
             . "🤖 ربات: <b>@{$bot['bot_username']}</b>\n"
             . "📊 سقف باقی‌مانده فعلی: <code>" . fmt_toman((int) $bot['quota_remaining']) . "</code>\n"
             . "💳 موجودی کیف پول شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n\n"
-            . "با خرید هر بسته، مبلغ سقف آن به سهمیه تایید خودکار ربات شما اضافه می‌شود و با هر واریزی خودکار، از آن کسر می‌گردد:";
+            . "<blockquote>💡 با خرید هر بسته، مبلغ سقف آن به سهمیه تایید خودکار ربات شما اضافه می‌شود و با هر واریزی خودکار، از آن کسر می‌گردد.</blockquote>\n\n"
+            . "بسته مورد نظر خود را انتخاب کنید 👇";
+        tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+        exit('OK');
+    }
+
+    // Pick a bot when user clicks a package directly from the Tariff menu
+    if (preg_match('/^tariff_pkg_(\d+)$/', $cbData, $m)) {
+        $pkgId = (int) $m[1];
+        $pkgStmt = db()->prepare("SELECT * FROM quota_packages WHERE id = ? AND is_active = 1 LIMIT 1");
+        $pkgStmt->execute([$pkgId]);
+        $pkg = $pkgStmt->fetch();
+        if (!$pkg) {
+            tg_send($chatId, '❌ بسته مورد نظر یافت نشد.');
+            exit('OK');
+        }
+
+        $botsStmt = db()->prepare("SELECT * FROM child_bots WHERE owner_id = ? AND status != 'deleted' ORDER BY id DESC");
+        $botsStmt->execute([$fromId]);
+        $myBots = $botsStmt->fetchAll();
+
+        $priceFmt = fmt_toman((int) $pkg['price_toman']);
+        $quotaFmt = fmt_toman((int) $pkg['quota_toman']);
+        $ratio    = (int) $pkg['quota_toman'] > 0 ? round(((int) $pkg['price_toman'] / (int) $pkg['quota_toman']) * 100, 1) : 0;
+
+        if (!$myBots) {
+            $txt = "📦 <b>" . h((string) $pkg['title']) . "</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "💰 قیمت بسته: <code>{$priceFmt}</code>\n"
+                . "⚡ سقف تایید خودکار: <code>{$quotaFmt}</code>\n"
+                . "📉 نرخ کارمزد موثر: <b>{$ratio}%</b>\n\n"
+                . "⚠️ شما هنوز رباتی نساخته‌اید. ابتدا ربات اختصاصی خود را بسازید:";
+            $kb = [
+                'inline_keyboard' => [
+                    [['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary']],
+                    [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success']],
+                    [['text' => '🔙 بازگشت به تعرفه‌ها', 'callback_data' => 'show_tariffs']],
+                ],
+            ];
+            tg_edit($chatId, $msgId, $txt, $kb);
+            exit('OK');
+        }
+
+        $rows = [];
+        foreach ($myBots as $b) {
+            $dot = $b['status'] === 'active' ? '🟢' : '🟡';
+            $rows[] = [[
+                'text'          => "✅ فعال‌سازی برای {$dot} @{$b['bot_username']}",
+                'callback_data' => "buy_quota_{$b['id']}_{$pkg['id']}",
+                'style'         => 'success',
+            ]];
+        }
+        $rows[] = [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'primary']];
+        $rows[] = [['text' => '🔙 بازگشت به تعرفه‌ها', 'callback_data' => 'show_tariffs']];
+
+        $txt = "📦 <b>" . h((string) $pkg['title']) . "</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "💰 قیمت بسته: <code>{$priceFmt}</code>\n"
+            . "⚡ سقف تایید خودکار: <code>{$quotaFmt}</code>\n"
+            . "📉 نرخ کارمزد موثر: <b>{$ratio}%</b>\n"
+            . "💳 موجودی کیف پول شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n\n"
+            . "انتخاب کنید این بسته برای کدام ربات فعال شود 👇";
+        tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+        exit('OK');
+    }
+
+    if ($cbData === 'show_tariffs') {
+        $pkgs = db()->query("SELECT * FROM quota_packages WHERE is_active = 1 ORDER BY sort_order ASC, price_toman ASC")->fetchAll();
+        $rows = [];
+        foreach ($pkgs as $idx => $p) {
+            $style = ($idx % 2 === 1) ? 'success' : 'primary';
+            $rows[] = [[
+                'text'          => "{$p['title']}  •  " . fmt_toman((int) $p['price_toman']),
+                'callback_data' => "tariff_pkg_{$p['id']}",
+                'style'         => $style,
+            ]];
+        }
+        $rows[] = [
+            ['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success'],
+            ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
+        ];
+        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $txt = "✨ <b>تعرفه بسته‌های تایید خودکار پیامک بانک</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "<blockquote>⚡ با خرید هر بسته، سقف تایید خودکار پیامک برای ربات شما فعال می‌شود.\n"
+            . "با هر واریزی خودکار، مبلغ فاکتور از سقف کم می‌شود و در صورت اتمام سقف، تایید دستی فیش همچنان فعال می‌ماند.</blockquote>\n\n"
+            . "📅 میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n"
+            . "💳 موجودی کیف پول شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n\n"
+            . "برای مشاهده جزئیات و خرید، روی بسته مورد نظر بزنید 👇";
         tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
         exit('OK');
     }
@@ -1026,12 +1117,29 @@ if ($text === '💳 کیف پول و شارژ') {
 
 if ($text === '📦 تعرفه بسته‌های تایید خودکار') {
     $pkgs = db()->query("SELECT * FROM quota_packages WHERE is_active = 1 ORDER BY sort_order ASC, price_toman ASC")->fetchAll();
-    $lines = ["📦 <b>تعرفه بسته‌های سقف تایید خودکار پیامک بانک</b>\n", "با هر واریزی خودکار در ربات شما، مبلغ آن از سقف بسته‌تان کسر می‌شود. پس از اتمام سقف، تایید خودکار موقتاً متوقف شده و تایید دستی فیش همچنان فعال می‌ماند:\n"];
-    foreach ($pkgs as $p) {
-        $lines[] = "• <b>" . h((string) $p['title']) . "</b>\n   💰 قیمت: <code>" . fmt_toman((int) $p['price_toman']) . "</code> ⬅️ سقف: <code>" . fmt_toman((int) $p['quota_toman']) . "</code>";
+    $rows = [];
+    foreach ($pkgs as $idx => $p) {
+        $style = ($idx % 2 === 1) ? 'success' : 'primary';
+        $rows[] = [[
+            'text'          => "{$p['title']}  •  " . fmt_toman((int) $p['price_toman']),
+            'callback_data' => "tariff_pkg_{$p['id']}",
+            'style'         => $style,
+        ]];
     }
-    $lines[] = "\n💡 برای خرید بسته، وارد بخش «📱 ربات‌های من» شوید و ربات مورد نظر را انتخاب کنید.";
-    tg_send($chatId, implode("\n", $lines));
+    $rows[] = [
+        ['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success'],
+        ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
+    ];
+
+    $monthly = (int) setting_get('monthly_price_toman', '550000');
+    $txt = "✨ <b>تعرفه بسته‌های تایید خودکار پیامک بانک</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n\n"
+        . "<blockquote>⚡ با خرید هر بسته، سقف تایید خودکار پیامک برای ربات شما فعال می‌شود.\n"
+        . "با هر واریزی خودکار، مبلغ فاکتور از سقف کم می‌شود و در صورت اتمام سقف، تایید دستی فیش همچنان فعال می‌ماند.</blockquote>\n\n"
+        . "📅 میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n"
+        . "💳 موجودی کیف پول شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n\n"
+        . "برای مشاهده جزئیات و خرید، روی بسته مورد نظر بزنید 👇";
+    tg_send($chatId, $txt, ['inline_keyboard' => $rows]);
     exit('OK');
 }
 
