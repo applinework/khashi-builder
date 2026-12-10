@@ -92,6 +92,30 @@ function main_menu_kb(bool $isAdmin): array
     return ['keyboard' => $rows, 'resize_keyboard' => true];
 }
 
+function render_home_inline(array $user, bool $isAdmin): array
+{
+    $monthly = (int) setting_get('monthly_price_toman', '550000');
+    $msg = "⚡️ <b>صفحه اصلی ربات‌ساز KashiBot</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "💳 موجودی کیف پول: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
+        . "📅 میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n\n"
+        . "بخش مورد نظر خود را انتخاب کنید 👇";
+
+    $rows = [
+        [
+            ['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary'],
+            ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
+        ],
+        [
+            ['text' => '📦 تعرفه بسته‌های تایید خودکار', 'callback_data' => 'show_tariffs', 'style' => 'success'],
+        ],
+        [
+            ['text' => '💳 کیف پول و شارژ', 'callback_data' => 'wallet_charge', 'style' => 'success'],
+        ],
+    ];
+    return ['text' => $msg, 'kb' => ['inline_keyboard' => $rows]];
+}
+
 function send_main_menu(int $chatId, array $user, bool $isAdmin): void
 {
     user_set_step((int) $user['id'], 'none');
@@ -155,6 +179,9 @@ function render_bot_detail(array $bot): array
             [
                 ['text' => '🗑 حذف کامل ربات', 'callback_data' => "bot_del_ask_{$id}", 'style' => 'danger'],
                 ['text' => '🔙 لیست ربات‌ها', 'callback_data' => 'my_bots'],
+            ],
+            [
+                ['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home'],
             ],
         ],
     ];
@@ -225,7 +252,12 @@ function send_my_bots_list(int $chatId, int $userId, ?int $editMsgId = null): vo
 
     if (!$bots) {
         $txt = "📱 شما هنوز هیچ رباتی نساخته‌اید.\n\nبرای راه‌اندازی ربات اختصاصی خود، از دکمه «🤖 ساخت ربات جدید» استفاده کنید.";
-        $kb  = ['inline_keyboard' => [[['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot']]]];
+        $kb  = [
+            'inline_keyboard' => [
+                [['text' => '🤖 ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+            ],
+        ];
         if ($editMsgId) {
             tg_edit($chatId, $editMsgId, $txt, $kb);
         } else {
@@ -243,7 +275,8 @@ function send_my_bots_list(int $chatId, int $userId, ?int $editMsgId = null): vo
             'callback_data' => 'bot_view_' . $b['id'],
         ]];
     }
-    $rows[] = [['text' => '➕ ساخت ربات جدید', 'callback_data' => 'start_create_bot']];
+    $rows[] = [['text' => '➕ ساخت ربات جدید', 'callback_data' => 'start_create_bot', 'style' => 'primary']];
+    $rows[] = [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']];
 
     $txt = "📱 <b>ربات‌های شما (" . count($bots) . " عدد)</b>\n\nبرای مدیریت، شارژ سقف تایید خودکار، تمدید یا بکاپ روی ربات مورد نظر بزنید:";
     $kb  = ['inline_keyboard' => $rows];
@@ -312,6 +345,13 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount)
 if ($callbackQuery) {
     tg_answer($cbId);
 
+    if ($cbData === 'back_home') {
+        user_set_step($fromId, 'none');
+        $home = render_home_inline($user, $isAdmin);
+        tg_edit($chatId, $msgId, $home['text'], $home['kb']);
+        exit('OK');
+    }
+
     if ($cbData === 'my_bots') {
         send_my_bots_list($chatId, $fromId, $msgId);
         exit('OK');
@@ -325,17 +365,18 @@ if ($callbackQuery) {
         $kb = [
             'inline_keyboard' => [
                 [
-                    ['text' => '۱۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_100000'],
-                    ['text' => '۲۵۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_250000'],
+                    ['text' => '۱۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_100000', 'style' => 'primary'],
+                    ['text' => '۲۵۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_250000', 'style' => 'primary'],
                 ],
                 [
-                    ['text' => fmt_toman($monthly) . ' (۱ ماه ربات)', 'callback_data' => "charge_amt_{$monthly}"],
-                    ['text' => '۱,۰۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_1000000'],
+                    ['text' => fmt_toman($monthly) . ' (۱ ماه ربات)', 'callback_data' => "charge_amt_{$monthly}", 'style' => 'success'],
+                    ['text' => '۱,۰۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_1000000', 'style' => 'success'],
                 ],
                 [['text' => '✏️ وارد کردن مبلغ دلخواه', 'callback_data' => 'charge_custom']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
             ],
         ];
-        tg_send($chatId, $txt, $kb);
+        tg_edit($chatId, $msgId, $txt, $kb);
         exit('OK');
     }
 
@@ -504,6 +545,7 @@ if ($callbackQuery) {
             ['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success'],
             ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
         ];
+        $rows[] = [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']];
         $monthly = (int) setting_get('monthly_price_toman', '550000');
         $txt = "✨ <b>تعرفه بسته‌های تایید خودکار پیامک بانک</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -1101,14 +1143,15 @@ if ($text === '💳 کیف پول و شارژ') {
     $kb = [
         'inline_keyboard' => [
             [
-                ['text' => '۱۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_100000'],
-                ['text' => '۲۵۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_250000'],
+                ['text' => '۱۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_100000', 'style' => 'primary'],
+                ['text' => '۲۵۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_250000', 'style' => 'primary'],
             ],
             [
-                ['text' => fmt_toman($monthly) . ' (۱ ماه ربات)', 'callback_data' => "charge_amt_{$monthly}"],
-                ['text' => '۱,۰۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_1000000'],
+                ['text' => fmt_toman($monthly) . ' (۱ ماه ربات)', 'callback_data' => "charge_amt_{$monthly}", 'style' => 'success'],
+                ['text' => '۱,۰۰۰,۰۰۰ تومان', 'callback_data' => 'charge_amt_1000000', 'style' => 'success'],
             ],
             [['text' => '✏️ مبلغ دلخواه', 'callback_data' => 'charge_custom']],
+            [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
         ],
     ];
     tg_send($chatId, $txt, $kb);
@@ -1130,6 +1173,7 @@ if ($text === '📦 تعرفه بسته‌های تایید خودکار') {
         ['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success'],
         ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
     ];
+    $rows[] = [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']];
 
     $monthly = (int) setting_get('monthly_price_toman', '550000');
     $txt = "✨ <b>تعرفه بسته‌های تایید خودکار پیامک بانک</b>\n"
