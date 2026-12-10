@@ -7,13 +7,19 @@ declare(strict_types=1);
 
 function backup_child_bot(array $bot, bool $sendToOwner = true): array
 {
-    $backupDir = BACKUPS_DIR . '/' . $bot['slug'];
+    // Resolve owner username so backup files are neatly named by owner username
+    $ownerRow = user_get((int) $bot['owner_id']);
+    $ownerTag = !empty($ownerRow['username'])
+        ? preg_replace('/[^a-zA-Z0-9_]/', '', (string) $ownerRow['username'])
+        : ('user_' . (int) $bot['owner_id']);
+
+    $backupDir = BACKUPS_DIR . '/' . $ownerTag . '_' . $bot['slug'];
     if (!is_dir($backupDir)) {
         @mkdir($backupDir, 0750, true);
     }
 
     $timestamp = date('Ymd_His');
-    $sqlFile   = "{$backupDir}/kashibot_backup_{$bot['bot_username']}_{$timestamp}.sql";
+    $sqlFile   = "{$backupDir}/kashibot_{$ownerTag}_{$bot['bot_username']}_{$timestamp}.sql";
     $gzFile    = "{$sqlFile}.gz";
 
     // Write temporary defaults file so password is never exposed in process list
@@ -58,17 +64,130 @@ function backup_child_bot(array $bot, bool $sendToOwner = true): array
 
     if ($sendToOwner) {
         $caption = "🗄 <b>بکاپ دیتابیس ربات @{$bot['bot_username']}</b>\n\n"
+            . "👤 مالک: <code>@{$ownerTag}</code> (<code>{$bot['owner_id']}</code>)\n"
             . "📅 تاریخ: <code>" . date('Y-m-d H:i') . "</code>\n"
             . "📦 حجم: <code>{$sizeKb} KB</code>\n"
-            . "💡 این فایل کاملاً با <code>kashibot import</code> سازگار است.";
+            . "💡 این فایل کاملاً با بخش «📥 ایمپورت بکاپ» سازگار است.";
         tg_send_document((int) $bot['owner_id'], $gzFile, $caption, basename($gzFile));
     }
 
     return [
-        'ok'      => true,
-        'file'    => $gzFile,
-        'size_kb' => $sizeKb,
+        'ok'       => true,
+        'file'     => $gzFile,
+        'size_kb'  => $sizeKb,
+        'ownerTag' => $ownerTag,
     ];
+}
+
+/**
+ * Full System Backup for Super Admin:
+ * - Dumps Master DB (khashi_builder)
+ * - Dumps ALL active/suspended child bot DBs named by each admin's @username
+ * - Saves admins_report.json with full admin & bot details
+ * - Bundles everything into a single .tar.gz archive and sends it to SUPER_ADMIN_ID
+ */
+function backup_all_system(int $adminChatId): array
+{
+    $timestamp = date('Ymd_His');
+    $workDir   = BACKUPS_DIR . "/full_snapshot_{$timestamp}";
+    if (!is_dir($workDir)) {
+        @mkdir($workDir, 0750, true);
+    }
+
+    // 1. Dump Master Builder DB
+    $masterSql = "{$workDir}/00_master_khashi_builder.sql";
+    $cnfFile   = tempnam(sys_get_temp_dir(), 'kb_m_');
+    if ($cnfFile === false) {
+        return ['ok' => false, 'error' => 'خطا در ایجاد فایل موقت'];
+    }
+    chmod($cnfFile, 0600);
+    file_put_contents(
+        $cnfFile,
+        "[client]\nhost=" . DB_HOST . "\nuser=" . DB_USER . "\npassword=\"" . str_replace(['\\', '"'], ['\\\\', '\\"'], DB_PASS) . "\"\n"
+    );
+    $cmd = sprintf(
+        '%s --defaults-extra-file=%s --single-transaction --quick %s > %s 2>&1',
+        escapeshellcmd(MYSQLDUMP_BIN),
+        escapeshellarg($cnfFile),
+        escapeshellarg(DB_NAME),
+        escapeshellarg($masterSql)
+    );
+    exec($cmd);
+    @unlink($cnfFile);
+
+    // 2. Dump every non-deleted child bot DB named by owner's @username
+    $bots = db()->query(
+        "SELECT cb.*, u.username AS owner_username, u.first_name AS owner_first_name, u.balance AS owner_balance
+         FROM child_bots cb
+         LEFT JOIN users u ON u.id = cb.owner_id
+         WHERE cb.status != 'deleted'
+         ORDER BY cb.id ASC"
+    )->fetchAll();
+
+    $adminsReport = [];
+    $okBots = 0;
+    foreach ($bots as $b) {
+        $ownerTag = !empty($b['owner_username'])
+            ? preg_replace('/[^a-zA-Z0-9_]/', '', (string) $b['owner_username'])
+            : ('user_' . (int) $b['owner_id']);
+
+        $res = backup_child_bot($b, false);
+        if (!empty($res['ok']) && is_file((string) $res['file'])) {
+            copy((string) $res['file'], "{$workDir}/{$ownerTag}_{$b['bot_username']}.sql.gz");
+            $okBots++;
+        }
+
+        $adminsReport[] = [
+            'owner_id'        => (int) $b['owner_id'],
+            'owner_username'  => $b['owner_username'] ? '@' . $b['owner_username'] : null,
+            'owner_name'      => $b['owner_first_name'],
+            'owner_balance'   => (int) $b['owner_balance'],
+            'bot_username'    => '@' . $b['bot_username'],
+            'status'          => $b['status'],
+            'expires_at'      => $b['expires_at'],
+            'quota_remaining' => (int) $b['quota_remaining'],
+            'quota_used'      => (int) $b['quota_used_total'],
+            'created_at'      => $b['created_at'],
+        ];
+    }
+
+    file_put_contents(
+        "{$workDir}/admins_info.json",
+        json_encode($adminsReport, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
+    );
+
+    // 3. Bundle into .tar.gz
+    $archivePath = BACKUPS_DIR . "/khashi_builder_full_{$timestamp}.tar.gz";
+    $tarCmd = sprintf(
+        'tar -czf %s -C %s . 2>&1',
+        escapeshellarg($archivePath),
+        escapeshellarg($workDir)
+    );
+    exec($tarCmd, $tarOut, $tarCode);
+    rrmdir_safe($workDir);
+
+    if ($tarCode !== 0 || !is_file($archivePath)) {
+        return ['ok' => false, 'error' => 'خطا در فشرده‌سازی بکاپ کلی'];
+    }
+
+    // Keep latest 5 full backups
+    $fullFiles = glob(BACKUPS_DIR . '/khashi_builder_full_*.tar.gz') ?: [];
+    usort($fullFiles, static fn(string $a, string $b): int => filemtime($b) <=> filemtime($a));
+    foreach (array_slice($fullFiles, 5) as $old) {
+        @unlink($old);
+    }
+
+    $sizeKb = round(filesize($archivePath) / 1024, 1);
+    $caption = "🗄 <b>بکاپ کلی ربات‌ساز و تمام ربات‌ها</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "📦 تعداد ربات‌های بکاپ‌گیری‌شده: <b>{$okBots}</b> از " . count($bots) . "\n"
+        . "📋 شامل: دیتابیس مادر + دیتابیس تک‌تک ربات‌ها (با نام کاربری ادمین‌ها) + فایل <code>admins_info.json</code>\n"
+        . "💾 حجم کل: <code>{$sizeKb} KB</code>\n"
+        . "📅 تاریخ: <code>" . date('Y-m-d H:i') . "</code>";
+
+    tg_send_document($adminChatId, $archivePath, $caption, basename($archivePath));
+
+    return ['ok' => true, 'bots_backed_up' => $okBots, 'size_kb' => $sizeKb];
 }
 
 /**

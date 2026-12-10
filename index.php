@@ -76,21 +76,8 @@ if ((int) $user['is_banned'] === 1 && $fromId !== SUPER_ADMIN_ID) {
 $isAdmin = ($fromId === SUPER_ADMIN_ID);
 
 // ─────────────────────────────────────────────────────────────
-// Keyboards & View Renderers
+// Keyboards & View Renderers (100% Inline Keyboards)
 // ─────────────────────────────────────────────────────────────
-
-function main_menu_kb(bool $isAdmin): array
-{
-    $rows = [
-        [['text' => '🤖 ساخت ربات جدید'], ['text' => '📱 ربات‌های من']],
-        [['text' => '💳 کیف پول و شارژ'], ['text' => '📦 تعرفه بسته‌های تایید خودکار']],
-        [['text' => '📊 تراکنش‌ها'], ['text' => '🛟 راهنما و پشتیبانی']],
-    ];
-    if ($isAdmin) {
-        $rows[] = [['text' => '👑 پنل مدیریت کل']];
-    }
-    return ['keyboard' => $rows, 'resize_keyboard' => true];
-}
 
 function render_home_inline(array $user, bool $isAdmin): array
 {
@@ -397,6 +384,14 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount,
 // Callback Query Router
 // ─────────────────────────────────────────────────────────────
 if ($callbackQuery) {
+    if ($cbData === 'noop_paid') {
+        tg_answer($cbId, '✅ این رسید قبلاً تایید شده و کیف پول کاربر شارژ شده است.', true);
+        exit('OK');
+    }
+    if ($cbData === 'noop_rejected') {
+        tg_answer($cbId, '❌ این رسید قبلاً رد شده است.', true);
+        exit('OK');
+    }
     tg_answer($cbId);
 
     if ($cbData === 'back_home') {
@@ -469,6 +464,10 @@ if ($callbackQuery) {
         $kb = [
             'inline_keyboard' => [
                 [
+                    ['text' => '👥 لیست ادمین‌ها و ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
+                    ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
+                ],
+                [
                     ['text' => '💰 تغییر تعرفه ماهانه', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
                     ['text' => '💳 تنظیم شماره کارت', 'callback_data' => 'adm_set_card', 'style' => 'primary'],
                 ],
@@ -524,14 +523,23 @@ if ($callbackQuery) {
 
     if ($cbData === 'charge_custom') {
         user_set_step($fromId, 'await_charge_amount');
-        tg_send($chatId, "✏️ مبلغ مورد نظر برای شارژ کیف پول را به <b>تومان</b> (فقط عدد) ارسال کنید:\nمثال: <code>650000</code>");
+        tg_edit(
+            $chatId,
+            $msgId,
+            "✏️ مبلغ مورد نظر برای شارژ کیف پول را به <b>تومان</b> (فقط عدد) ارسال کنید:\nمثال: <code>650000</code>",
+            ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+        );
         exit('OK');
     }
 
     if (preg_match('/^inv_receipt_(\d+)$/', $cbData, $m)) {
         $invId = (int) $m[1];
         user_set_step($fromId, 'await_receipt_photo', ['inv_id' => $invId]);
-        tg_send($chatId, '📸 لطفاً عکس یا اسکرین‌شات فیش واریزی خود را ارسال کنید:');
+        tg_send(
+            $chatId,
+            '📸 لطفاً عکس یا اسکرین‌شات فیش واریزی خود را ارسال کنید:',
+            ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'danger']]]]
+        );
         exit('OK');
     }
 
@@ -1130,17 +1138,88 @@ if ($callbackQuery) {
 
     // ── Super Admin Callbacks ──
     if ($isAdmin) {
+        if ($cbData === 'adm_admins_list') {
+            $rows = db()->query(
+                "SELECT cb.*, u.username AS owner_username, u.first_name AS owner_name, u.balance AS owner_balance
+                 FROM child_bots cb
+                 LEFT JOIN users u ON u.id = cb.owner_id
+                 WHERE cb.status != 'deleted'
+                 ORDER BY cb.id DESC
+                 LIMIT 25"
+            )->fetchAll();
+
+            if (!$rows) {
+                $txt = "👥 <b>لیست ادمین‌ها و ربات‌ها</b>\n━━━━━━━━━━━━━━━━━━━━\n\nهنوز هیچ رباتی ثبت نشده است.";
+            } else {
+                $lines = ["👥 <b>لیست ادمین‌های سازنده ربات (" . count($rows) . " مورد)</b>\n━━━━━━━━━━━━━━━━━━━━\n"];
+                foreach ($rows as $r) {
+                    $dot   = $r['status'] === 'active' ? '🟢' : ($r['status'] === 'expired' ? '🔴' : '🟡');
+                    $uTag  = !empty($r['owner_username']) ? '@' . h((string) $r['owner_username']) : h((string) ($r['owner_name'] ?: 'بدون نام'));
+                    $dLeft = days_left((string) $r['expires_at']);
+                    $lines[] = "{$dot} <b>@{$r['bot_username']}</b>\n"
+                        . "   👤 ادمین: {$uTag} (<code>{$r['owner_id']}</code>)\n"
+                        . "   💳 کیف پول: <code>" . fmt_toman((int) $r['owner_balance']) . "</code> | ⏳ {$dLeft} روز\n"
+                        . "   ⚡ سقف: <code>" . fmt_toman((int) $r['quota_remaining']) . "</code>";
+                }
+                $txt = implode("\n\n", $lines);
+            }
+            $kb = [
+                'inline_keyboard' => [
+                    [['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success']],
+                    [
+                        ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'],
+                        ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
+                    ],
+                ],
+            ];
+            tg_edit($chatId, $msgId, $txt, $kb);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_full_backup') {
+            tg_send($chatId, '⏳ در حال گرفتن بکاپ کلی از دیتابیس مادر و تمام ربات‌های زیرمجموعه (با نام کاربری ادمین‌ها)...');
+            $res = backup_all_system($chatId);
+            if (empty($res['ok'])) {
+                tg_send($chatId, '❌ خطا در بکاپ کلی: ' . h((string) ($res['error'] ?? 'نامشخص')), ['inline_keyboard' => [[['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]);
+            }
+            exit('OK');
+        }
+
         if (preg_match('/^adm_inv_ok_(\d+)$/', $cbData, $m)) {
             $invId = (int) $m[1];
-            $stmt = db()->prepare("SELECT * FROM wallet_invoices WHERE id = ? AND status IN ('pending', 'waiting_admin') LIMIT 1");
+            $stmt = db()->prepare("SELECT * FROM wallet_invoices WHERE id = ? LIMIT 1");
             $stmt->execute([$invId]);
             $inv = $stmt->fetch();
-            if (!$inv) {
-                tg_edit($chatId, $msgId, '⚠️ این فاکتور قبلاً پردازش شده است.');
+
+            if (!$inv || !in_array($inv['status'], ['pending', 'waiting_admin'], true)) {
+                $statusMsg = ($inv && $inv['status'] === 'paid')
+                    ? '✅ این رسید قبلاً تایید شده و کیف پول کاربر شارژ شده است.'
+                    : '⚠️ این رسید قبلاً پردازش شده است.';
+                tg_edit_caption(
+                    $chatId,
+                    $msgId,
+                    $statusMsg . ($inv ? "\n🧾 کد فاکتور: <code>{$inv['order_code']}</code>" : ''),
+                    ['inline_keyboard' => [[['text' => '✅ این رسید قبلاً تایید شده است', 'callback_data' => 'noop_paid', 'style' => 'success']]]]
+                );
                 exit('OK');
             }
+
             $intentNote = trim((string) ($inv['note'] ?? ''));
-            db()->prepare("UPDATE wallet_invoices SET status = 'paid', paid_at = NOW(), note = 'تایید دستی ادمین کل' WHERE id = ?")->execute([$invId]);
+            $upd = db()->prepare(
+                "UPDATE wallet_invoices SET status = 'paid', paid_at = NOW(), note = 'تایید دستی ادمین کل'
+                 WHERE id = ? AND status IN ('pending', 'waiting_admin')"
+            );
+            $upd->execute([$invId]);
+            if ($upd->rowCount() === 0) {
+                tg_edit_caption(
+                    $chatId,
+                    $msgId,
+                    "✅ این رسید قبلاً تایید شده است.\n🧾 کد فاکتور: <code>{$inv['order_code']}</code>",
+                    ['inline_keyboard' => [[['text' => '✅ این رسید قبلاً تایید شده است', 'callback_data' => 'noop_paid', 'style' => 'success']]]]
+                );
+                exit('OK');
+            }
+
             $newBal = wallet_credit((int) $inv['user_id'], (int) $inv['base_amount'], 'charge_manual', "شارژ دستی تاییدشده — فاکتور {$inv['order_code']}");
 
             $redirRows = [];
@@ -1160,19 +1239,46 @@ if ($callbackQuery) {
                 "✅ <b>فیش واریزی شما تایید شد!</b>\n💰 مبلغ: <code>" . fmt_toman((int) $inv['base_amount']) . "</code>\n💳 موجودی جدید: <code>" . fmt_toman($newBal) . "</code>",
                 ['inline_keyboard' => $redirRows]
             );
-            tg_edit($chatId, $msgId, "✅ فاکتور <code>{$inv['order_code']}</code> تایید و کیف پول کاربر شارژ شد.");
+
+            $doneCaption = "✅ <b>رسید تایید شد و کیف پول کاربر شارژ گردید!</b>\n\n"
+                . "👤 کاربر: <code>{$inv['user_id']}</code>\n"
+                . "💰 مبلغ: <code>" . fmt_toman((int) $inv['base_amount']) . "</code>\n"
+                . "🧾 کد فاکتور: <code>{$inv['order_code']}</code>\n"
+                . "🕒 زمان تایید: <code>" . date('Y-m-d H:i') . "</code>";
+            tg_edit_caption(
+                $chatId,
+                $msgId,
+                $doneCaption,
+                ['inline_keyboard' => [[['text' => '✅ این رسید تایید شده است', 'callback_data' => 'noop_paid', 'style' => 'success']]]]
+            );
             exit('OK');
         }
 
         if (preg_match('/^adm_inv_no_(\d+)$/', $cbData, $m)) {
             $invId = (int) $m[1];
-            $stmt = db()->prepare("SELECT * FROM wallet_invoices WHERE id = ? AND status IN ('pending', 'waiting_admin') LIMIT 1");
+            $stmt = db()->prepare("SELECT * FROM wallet_invoices WHERE id = ? LIMIT 1");
             $stmt->execute([$invId]);
             $inv = $stmt->fetch();
-            if ($inv) {
+            if ($inv && in_array($inv['status'], ['pending', 'waiting_admin'], true)) {
                 db()->prepare("UPDATE wallet_invoices SET status = 'rejected', note = 'رد توسط ادمین کل' WHERE id = ?")->execute([$invId]);
-                tg_send((int) $inv['user_id'], "❌ فیش واریزی فاکتور <code>{$inv['order_code']}</code> توسط مدیریت رد شد.");
-                tg_edit($chatId, $msgId, "❌ فاکتور <code>{$inv['order_code']}</code> رد شد.");
+                tg_send(
+                    (int) $inv['user_id'],
+                    "❌ فیش واریزی فاکتور <code>{$inv['order_code']}</code> توسط مدیریت رد شد.",
+                    ['inline_keyboard' => [[['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home']]]]
+                );
+                tg_edit_caption(
+                    $chatId,
+                    $msgId,
+                    "❌ <b>رسید رد شد.</b>\n🧾 کد فاکتور: <code>{$inv['order_code']}</code>",
+                    ['inline_keyboard' => [[['text' => '❌ این رسید رد شده است', 'callback_data' => 'noop_rejected', 'style' => 'danger']]]]
+                );
+            } else {
+                tg_edit_caption(
+                    $chatId,
+                    $msgId,
+                    "⚠️ این رسید قبلاً پردازش شده است.",
+                    ['inline_keyboard' => [[['text' => '⚠️ قبلاً پردازش شده', 'callback_data' => 'noop_paid']]]]
+                );
             }
             exit('OK');
         }
@@ -1194,25 +1300,45 @@ if ($callbackQuery) {
 
         if ($cbData === 'adm_set_price') {
             user_set_step($fromId, 'adm_await_monthly_price');
-            tg_send($chatId, '💰 مبلغ جدید اشتراک ماهانه ربات را به تومان ارسال کنید (فعلی: ' . fmt_toman((int) setting_get('monthly_price_toman', '550000')) . '):');
+            tg_edit(
+                $chatId,
+                $msgId,
+                '💰 مبلغ جدید اشتراک ماهانه ربات را به تومان ارسال کنید (فعلی: ' . fmt_toman((int) setting_get('monthly_price_toman', '550000')) . '):',
+                ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+            );
             exit('OK');
         }
 
         if ($cbData === 'adm_set_card') {
             user_set_step($fromId, 'adm_await_card');
-            tg_send($chatId, "💳 شماره کارت و نام صاحب کارت را در دو خط ارسال کنید:\n<code>6037997512345678\nنام و نام خانوادگی</code>");
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💳 شماره کارت و نام صاحب کارت را در دو خط ارسال کنید:\n<code>6037997512345678\nنام و نام خانوادگی</code>",
+                ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+            );
             exit('OK');
         }
 
         if ($cbData === 'adm_add_pkg') {
             user_set_step($fromId, 'adm_await_new_pkg');
-            tg_send($chatId, "📦 مشخصات بسته جدید را در ۳ خط ارسال کنید:\n<code>نام بسته\nقیمت به تومان (مثلا 100000)\nسقف تایید خودکار به تومان (مثلا 2000000)</code>");
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📦 مشخصات بسته جدید را در ۳ خط ارسال کنید:\n<code>نام بسته\nقیمت به تومان (مثلا 100000)\nسقف تایید خودکار به تومان (مثلا 2000000)</code>",
+                ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+            );
             exit('OK');
         }
 
         if ($cbData === 'adm_adj_wallet') {
             user_set_step($fromId, 'adm_await_adj_wallet');
-            tg_send($chatId, "💳 آیدی عددی کاربر و مبلغ (مثبت برای افزایش، منفی برای کاهش) را با فاصله ارسال کنید:\nمثال: <code>123456789 550000</code>");
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💳 آیدی عددی کاربر و مبلغ (مثبت برای افزایش، منفی برای کاهش) را با فاصله ارسال کنید:\nمثال: <code>123456789 550000</code>",
+                ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+            );
             exit('OK');
         }
 

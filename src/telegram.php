@@ -61,6 +61,20 @@ function tg_edit(int|string $chatId, int $messageId, string $text, ?array $reply
     return tg_call('editMessageText', $payload);
 }
 
+function tg_edit_caption(int|string $chatId, int $messageId, string $caption, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
+{
+    $payload = [
+        'chat_id'    => $chatId,
+        'message_id' => $messageId,
+        'caption'    => $caption,
+        'parse_mode' => $parseMode,
+    ];
+    if ($replyMarkup !== null) {
+        $payload['reply_markup'] = json_encode($replyMarkup, JSON_UNESCAPED_UNICODE);
+    }
+    return tg_call('editMessageCaption', $payload);
+}
+
 function tg_answer(string $callbackQueryId, string $text = '', bool $showAlert = false): array
 {
     return tg_call('answerCallbackQuery', [
