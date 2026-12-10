@@ -27,8 +27,63 @@ function tg_call_with_token(string $token, string $method, array $params = [], i
     return is_array($decoded) ? $decoded : ['ok' => false, 'description' => 'Invalid JSON response'];
 }
 
+/**
+ * Ensures EVERY inline button has a clean, consistent Telegram Bot API 9.4 color style
+ * (never leaving any button with the default colorless style):
+ * - danger  (Red)   : delete, cancel, reject, ban, pause/stop
+ * - success (Green) : pay, charge, approve, renew, buy, backup, enable, add
+ * - primary (Blue)  : navigation, create, manage, links, copy, guides, home/back, all other buttons
+ */
+function apply_ordered_button_styles(array $replyMarkup): array
+{
+    if (empty($replyMarkup['inline_keyboard']) || !is_array($replyMarkup['inline_keyboard'])) {
+        return $replyMarkup;
+    }
+
+    $dangerKeywords  = ['حذف', 'لغو', 'انصراف', 'رد', 'بن', 'توقف', 'خاموش', '🗑', '❌', '🚫', '⏸'];
+    $successKeywords = ['پرداخت', 'شارژ', 'تمدید', 'تایید', 'فعال', 'بکاپ', 'افزودن', 'خرید', 'سقف', 'تعرفه', '✅', '💳', '🗄', '💵', '🎁', '➕', '▶️'];
+
+    foreach ($replyMarkup['inline_keyboard'] as $rIdx => $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        foreach ($row as $bIdx => $btn) {
+            if (!is_array($btn) || !empty($btn['style'])) {
+                continue;
+            }
+            $label = (string) ($btn['text'] ?? '');
+            $style = 'primary';
+
+            foreach ($dangerKeywords as $kw) {
+                if (mb_stripos($label, $kw) !== false) {
+                    $style = 'danger';
+                    break;
+                }
+            }
+            if ($style === 'primary') {
+                foreach ($successKeywords as $kw) {
+                    if (mb_stripos($label, $kw) !== false) {
+                        $style = 'success';
+                        break;
+                    }
+                }
+            }
+
+            $replyMarkup['inline_keyboard'][$rIdx][$bIdx]['style'] = $style;
+        }
+    }
+
+    return $replyMarkup;
+}
+
 function tg_call(string $method, array $params = [], int $timeout = 15): array
 {
+    if (!empty($params['reply_markup']) && is_string($params['reply_markup'])) {
+        $decoded = json_decode($params['reply_markup'], true);
+        if (is_array($decoded) && !empty($decoded['inline_keyboard'])) {
+            $params['reply_markup'] = json_encode(apply_ordered_button_styles($decoded), JSON_UNESCAPED_UNICODE);
+        }
+    }
     return tg_call_with_token(BOT_TOKEN, $method, $params, $timeout);
 }
 
@@ -41,7 +96,7 @@ function tg_send(int|string $chatId, string $text, ?array $replyMarkup = null, s
         'disable_web_page_preview' => true,
     ];
     if ($replyMarkup !== null) {
-        $payload['reply_markup'] = json_encode($replyMarkup, JSON_UNESCAPED_UNICODE);
+        $payload['reply_markup'] = json_encode(apply_ordered_button_styles($replyMarkup), JSON_UNESCAPED_UNICODE);
     }
     return tg_call('sendMessage', $payload);
 }
@@ -56,7 +111,7 @@ function tg_edit(int|string $chatId, int $messageId, string $text, ?array $reply
         'disable_web_page_preview' => true,
     ];
     if ($replyMarkup !== null) {
-        $payload['reply_markup'] = json_encode($replyMarkup, JSON_UNESCAPED_UNICODE);
+        $payload['reply_markup'] = json_encode(apply_ordered_button_styles($replyMarkup), JSON_UNESCAPED_UNICODE);
     }
     return tg_call('editMessageText', $payload);
 }
@@ -70,7 +125,7 @@ function tg_edit_caption(int|string $chatId, int $messageId, string $caption, ?a
         'parse_mode' => $parseMode,
     ];
     if ($replyMarkup !== null) {
-        $payload['reply_markup'] = json_encode($replyMarkup, JSON_UNESCAPED_UNICODE);
+        $payload['reply_markup'] = json_encode(apply_ordered_button_styles($replyMarkup), JSON_UNESCAPED_UNICODE);
     }
     return tg_call('editMessageCaption', $payload);
 }
