@@ -162,6 +162,47 @@ function render_bot_detail(array $bot): array
     return ['text' => $text, 'kb' => $kb];
 }
 
+function render_macrodroid_guide(string $smsUrl, string $botLabel, bool $includeMultiWebhookNote = false): string
+{
+    $jsonBody = '{"text": "[sms_message]"}';
+
+    $guide = "📖 <b>آموزش کامل و مرحله‌به‌مرحله اتصال وب‌هوک با MacroDroid</b>\n"
+        . "🤖 ربات: <b>{$botLabel}</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n\n"
+        . "1️⃣ <b>نصب برنامه:</b>\n"
+        . "اپلیکیشن <b>MacroDroid</b> را روی گوشی اندرویدی متصل به سیم‌کارت بانکی خود نصب و باز کنید.\n\n"
+        . "2️⃣ <b>ساخت ماکروی جدید:</b>\n"
+        . "روی دکمه <b>Add Macro (افزودن ماکرو)</b> بزنید.\n\n"
+        . "3️⃣ <b>تنظیم بخش Triggers (قرمز — دریافت پیامک):</b>\n"
+        . "▫️ روی <b>+</b> بزنید و مسیر زیر را انتخاب کنید:\n"
+        . "<code>Call/SMS</code> ⬅️ <code>SMS Received</code>\n"
+        . "▫️ گزینه <b>Select Contact / Any Number</b> را بزنید (پیشنهاد: <code>Any Number</code> و در بخش Text Content کلمه <code>واریز</code> یا <code>Any</code> را بگذارید).\n\n"
+        . "4️⃣ <b>تنظیم بخش Actions (آبی — ارسال به وب‌هوک):</b>\n"
+        . "▫️ روی <b>+</b> بزنید و مسیر زیر را انتخاب کنید:\n"
+        . "<code>Web Interactions</code> ⬅️ <code>HTTP Request</code>\n"
+        . "▫️ متد (Request Method) را روی <b>POST</b> بگذارید.\n"
+        . "▫️ در کادر <b>URL</b> لینک اختصاصی زیر را قرار دهید:\n"
+        . "<code>{$smsUrl}</code>\n\n"
+        . "5️⃣ <b>تنظیم بدنه پیام (Content Body):</b>\n"
+        . "▫️ تب <b>Content Body</b> را باز کنید.\n"
+        . "▫️ گزینه <b>Content Type</b> را روی <code>application/json</code> بگذارید.\n"
+        . "▫️ در کادر <b>Text</b> دقیقاً عبارت زیر را وارد کنید:\n"
+        . "<code>{$jsonBody}</code>\n\n"
+        . "6️⃣ <b>ذخیره و فعال‌سازی:</b>\n"
+        . "یک نام دلخواه (مثلاً <code>KashiBot SMS</code>) برای ماکرو بگذارید و آن را ذخیره کنید.\n\n"
+        . "<blockquote>💡 <b>نکات مهم برای عملکرد ۲۴ ساعته:</b>\n"
+        . "• اینترنت گوشی باید همیشه روشن باشد.\n"
+        . "• در تنظیمات گوشی، گزینه <b>Battery Optimization</b> را برای MacroDroid روی <b>Unrestricted (بدون محدودیت)</b> بگذارید تا در پس‌زمینه بسته نشود.\n"
+        . "• از دکمه‌های زیر می‌توانید لینک وب‌هوک و کد JSON را با یک لمس کپی کنید.</blockquote>";
+
+    if ($includeMultiWebhookNote) {
+        $guide .= "\n\n<blockquote>🔀 <b>استفاده همزمان کنار ربات اصلی خشی نت:</b>\n"
+            . "اگر الان یک ماکرو برای ربات اصلی خشی نت دارید، کافی است داخل <b>همان ماکرو</b> یک Action دوم (<code>HTTP Request</code>) با لینک بالا اضافه کنید و تیک <b>Block next actions until complete</b> را بردارید تا هر دو وب‌هوک همزمان و بدون تداخل کار کنند.</blockquote>";
+    }
+
+    return $guide;
+}
+
 function get_owned_bot(int $botId, int $userId, bool $isAdmin): ?array
 {
     $stmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
@@ -553,15 +594,44 @@ if ($callbackQuery) {
         if (!$bot) {
             exit('OK');
         }
-        $smsUrl  = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/api/sms_webhook.php?secret={$bot['sms_secret']}";
-        $appUrl  = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/app/";
-        $txt = "🔗 <b>لینک‌های اختصاصی ربات @{$bot['bot_username']}</b>\n\n"
-            . "📲 <b>لینک وب‌هوک تایید خودکار پیامک بانک (برای اپ SMS Forwarder):</b>\n"
+        $smsUrl = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/api/sms_webhook.php?secret={$bot['sms_secret']}";
+        $appUrl = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/app/";
+        $txt = "🔗 <b>لینک‌های اختصاصی ربات @{$bot['bot_username']}</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "📲 <b>لینک وب‌هوک تایید خودکار پیامک بانک (MacroDroid):</b>\n"
             . "<code>{$smsUrl}</code>\n\n"
             . "📱 <b>لینک مینی‌اپ اختصاصی:</b>\n"
             . "<code>{$appUrl}</code>\n\n"
-            . "💡 <i>کافی است لینک وب‌هوک بالا را در اپلیکیشن SMS Forwarder گوشی متصل به سیم‌کارت بانکی خود قرار دهید (متد POST یا GET، پارامتر text).</i>";
-        tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => [[['text' => '🔙 بازگشت', 'callback_data' => "bot_view_{$bot['id']}"]]]]);
+            . "<blockquote>💡 برای مشاهده راهنمای تصویری و مرحله‌به‌مرحله اتصال وب‌هوک در اپلیکیشن <b>MacroDroid</b>، روی دکمه آموزش زیر بزنید.</blockquote>";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $smsUrl]]],
+                [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => "bot_sms_guide_{$bot['id']}"]],
+                [['text' => '🔙 بازگشت', 'callback_data' => "bot_view_{$bot['id']}"]],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    // Step-by-step MacroDroid Guide for Child Bot
+    if (preg_match('/^bot_sms_guide_(\d+)$/', $cbData, $m)) {
+        $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
+        if (!$bot) {
+            exit('OK');
+        }
+        $smsUrl   = 'https://' . BUILDER_DOMAIN . "/bots/{$bot['slug']}/api/sms_webhook.php?secret={$bot['sms_secret']}";
+        $jsonBody = '{"text": "[sms_message]"}';
+        $guideTxt = render_macrodroid_guide($smsUrl, '@' . (string) $bot['bot_username'], false);
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📋 کپی لینک وب‌هوک اختصاصی', 'copy_text' => ['text' => $smsUrl]]],
+                [['text' => '📋 کپی بدنه JSON (برای MacroDroid)', 'copy_text' => ['text' => $jsonBody]]],
+                [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => "bot_quota_{$bot['id']}"]],
+                [['text' => '🔙 بازگشت به مدیریت ربات', 'callback_data' => "bot_view_{$bot['id']}"]],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $guideTxt, $kb);
         exit('OK');
     }
 
@@ -703,9 +773,17 @@ if ($callbackQuery) {
         }
 
         if ($cbData === 'adm_sms_link') {
-            $sec = setting_get('sms_webhook_secret', '');
-            $url = 'https://' . BUILDER_DOMAIN . '/api/sms_webhook.php?secret=' . $sec;
-            tg_send($chatId, "📲 <b>لینک وب‌هوک SMS ربات مادر (کارت خودِ شما):</b>\n\n<code>{$url}</code>\n\nاین لینک را در SMS Forwarder گوشی خودتان قرار دهید تا شارژ کیف پول کاربران ربات‌ساز خودکار تایید شود.");
+            $sec      = setting_get('sms_webhook_secret', '');
+            $url      = 'https://' . BUILDER_DOMAIN . '/api/sms_webhook.php?secret=' . $sec;
+            $jsonBody = '{"text": "[sms_message]"}';
+            $txt      = render_macrodroid_guide($url, '@' . BOT_USERNAME . ' (ربات مادر)', true);
+            $kb       = [
+                'inline_keyboard' => [
+                    [['text' => '📋 کپی لینک وب‌هوک ربات مادر', 'copy_text' => ['text' => $url]]],
+                    [['text' => '📋 کپی بدنه JSON (برای MacroDroid)', 'copy_text' => ['text' => $jsonBody]]],
+                ],
+            ];
+            tg_send($chatId, $txt, $kb);
             exit('OK');
         }
     }
@@ -791,6 +869,8 @@ if ($step === 'await_new_bot_token') {
         . "💡 برای فعال شدن تایید خودکار پیامک بانک، یک بسته «سقف تایید خودکار» از دکمه زیر تهیه کنید.";
     $kb = [
         'inline_keyboard' => [
+            [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']]]],
+            [['text' => '📖 آموزش مرحله‌به‌مرحله اتصال با MacroDroid', 'callback_data' => 'bot_sms_guide_' . $res['bot_id']]],
             [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => 'bot_quota_' . $res['bot_id']]],
             [['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id']]],
         ],
