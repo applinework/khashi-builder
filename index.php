@@ -95,11 +95,12 @@ function main_menu_kb(bool $isAdmin): array
 function render_home_inline(array $user, bool $isAdmin): array
 {
     $monthly = (int) setting_get('monthly_price_toman', '550000');
-    $msg = "⚡️ <b>صفحه اصلی ربات‌ساز KashiBot</b>\n"
-        . "━━━━━━━━━━━━━━━━━━━━\n"
+    $msg = "⚡️ <b>به ربات‌ساز اختصاصی KashiBot خوش آمدید!</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n\n"
+        . "<blockquote>🚀 ربات فروش VPN اختصاصی خودتان را با تمام امکانات KashiBot (تایید خودکار پیامک بانک، مینی‌اپ شیشه‌ای، ایمپورت بکاپ میرزا و بکاپ خودکار) در چند ثانیه بسازید.</blockquote>\n\n"
         . "💳 موجودی کیف پول: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
         . "📅 میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n\n"
-        . "بخش مورد نظر خود را انتخاب کنید 👇";
+        . "از دکمه‌های زیر انتخاب کنید 👇";
 
     $rows = [
         [
@@ -111,21 +112,29 @@ function render_home_inline(array $user, bool $isAdmin): array
         ],
         [
             ['text' => '💳 کیف پول و شارژ', 'callback_data' => 'wallet_charge', 'style' => 'success'],
+            ['text' => '📊 تراکنش‌ها', 'callback_data' => 'tx_history'],
+        ],
+        [
+            ['text' => '🛟 راهنما و پشتیبانی', 'callback_data' => 'help_support'],
         ],
     ];
+    if ($isAdmin) {
+        $rows[] = [['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'danger']];
+    }
     return ['text' => $msg, 'kb' => ['inline_keyboard' => $rows]];
 }
 
-function send_main_menu(int $chatId, array $user, bool $isAdmin): void
+function send_main_menu(int $chatId, array $user, bool $isAdmin, bool $clearReplyKb = false): void
 {
     user_set_step((int) $user['id'], 'none');
-    $monthly = (int) setting_get('monthly_price_toman', '550000');
-    $msg = "⚡️ <b>به ربات‌ساز اختصاصی KashiBot خوش آمدید!</b>\n\n"
-        . "با چند کلیک، ربات فروش VPN اختصاصی خودتان را با تمام امکانات KashiBot (کارت‌به‌کارت هوشمند با پیامک بانک، مینی‌اپ شیشه‌ای، استودیو شخصی‌سازی و بکاپ خودکار) راه‌اندازی کنید.\n\n"
-        . "💳 موجودی کیف پول شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
-        . "📅 هزینه میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n\n"
-        . "از منوی زیر انتخاب کنید 👇";
-    tg_send($chatId, $msg, main_menu_kb($isAdmin));
+    if ($clearReplyKb) {
+        $rm = tg_send($chatId, '✨', ['remove_keyboard' => true]);
+        if (!empty($rm['result']['message_id'])) {
+            tg_call('deleteMessage', ['chat_id' => $chatId, 'message_id' => (int) $rm['result']['message_id']]);
+        }
+    }
+    $home = render_home_inline($user, $isAdmin);
+    tg_send($chatId, $home['text'], $home['kb']);
 }
 
 function render_bot_detail(array $bot): array
@@ -166,11 +175,14 @@ function render_bot_detail(array $bot): array
             [['text' => '🔄 تمدید اشتراک ۱ ماهه (' . fmt_toman($monthly) . ')', 'callback_data' => "bot_renew_{$id}", 'style' => 'success']],
             [
                 ['text' => '🗄 بکاپ فوری الان', 'callback_data' => "bot_backup_now_{$id}"],
+                ['text' => '📥 ایمپورت بکاپ (میرزا/خشی)', 'callback_data' => "bot_import_{$id}", 'style' => 'primary'],
+            ],
+            [
                 ['text' => '⏰ تنظیمات بکاپ خودکار', 'callback_data' => "bot_backup_cfg_{$id}"],
+                ['text' => '🔁 تمدید خودکار: ' . ((int) $bot['auto_renew'] === 1 ? 'روشن' : 'خاموش'), 'callback_data' => "bot_autorenew_{$id}"],
             ],
             [
                 ['text' => '🔗 لینک وب‌هوک SMS و مینی‌اپ', 'callback_data' => "bot_links_{$id}", 'style' => 'primary'],
-                ['text' => '🔁 تمدید خودکار: ' . ((int) $bot['auto_renew'] === 1 ? 'روشن' : 'خاموش'), 'callback_data' => "bot_autorenew_{$id}"],
             ],
             [
                 ['text' => '🔑 تغییر توکن', 'callback_data' => "bot_chtoken_{$id}"],
@@ -349,6 +361,89 @@ if ($callbackQuery) {
         user_set_step($fromId, 'none');
         $home = render_home_inline($user, $isAdmin);
         tg_edit($chatId, $msgId, $home['text'], $home['kb']);
+        exit('OK');
+    }
+
+    if ($cbData === 'tx_history') {
+        $stmt = db()->prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 10");
+        $stmt->execute([$fromId]);
+        $txs = $stmt->fetchAll();
+        if (!$txs) {
+            $txt = "📊 <b>تراکنش‌های شما</b>\n━━━━━━━━━━━━━━━━━━━━\n\nهنوز هیچ تراکنشی ثبت نشده است.";
+        } else {
+            $lines = ["📊 <b>۱۰ تراکنش اخیر شما</b>\n━━━━━━━━━━━━━━━━━━━━\n"];
+            foreach ($txs as $t) {
+                $sign = (int) $t['amount'] >= 0 ? '🟢 +' : '🔴 ';
+                $lines[] = "{$sign}" . fmt_toman((int) $t['amount']) . " | " . h((string) $t['description']) . "\n   🕒 <code>{$t['created_at']}</code>";
+            }
+            $txt = implode("\n", $lines);
+        }
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    if ($cbData === 'help_support') {
+        $sup = setting_get('support_username', '');
+        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $msg = "🛟 <b>راهنما و پشتیبانی ربات‌ساز KashiBot</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "1️⃣ کیف پول خود را به مبلغ <code>" . fmt_toman($monthly) . "</code> شارژ کنید.\n"
+            . "2️⃣ از بخش «🤖 ساخت ربات جدید» توکن BotFather خود را وارد کنید تا ربات در چند ثانیه آماده شود.\n"
+            . "3️⃣ اگر قبلاً ربات <b>Mirza Pro</b> یا <b>KashiBot</b> داشتید، از دکمه «📥 ایمپورت بکاپ» داخل مدیریت ربات، فایل <code>.sql</code> یا <code>.sql.gz</code> آن را مستقیماً وارد کنید.\n"
+            . "4️⃣ برای تایید خودکار کارت‌به‌کارت با پیامک بانک، بسته سقف تایید خودکار تهیه کنید و لینک وب‌هوک را در <b>MacroDroid</b> قرار دهید.\n"
+            . ($sup !== '' ? "\n📩 پشتیبانی: @" . ltrim($sup, '@') : '');
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📦 مشاهده تعرفه بسته‌ها', 'callback_data' => 'show_tariffs', 'style' => 'primary']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $msg, $kb);
+        exit('OK');
+    }
+
+    if ($cbData === 'admin_panel' && $isAdmin) {
+        $totalUsers    = (int) db()->query('SELECT COUNT(*) FROM users')->fetchColumn();
+        $activeBots    = (int) db()->query("SELECT COUNT(*) FROM child_bots WHERE status = 'active'")->fetchColumn();
+        $expiredBots   = (int) db()->query("SELECT COUNT(*) FROM child_bots WHERE status IN ('expired', 'suspended')")->fetchColumn();
+        $totalCharged  = (int) db()->query("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type IN ('charge_sms', 'charge_manual')")->fetchColumn();
+        $totalVerified = (int) db()->query("SELECT COALESCE(SUM(quota_used_total), 0) FROM child_bots")->fetchColumn();
+        $monthly       = (int) setting_get('monthly_price_toman', '550000');
+
+        $txt = "👑 <b>پنل مدیریت کل KhashiBuilder</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "👥 کل کاربران: <b>{$totalUsers}</b>\n"
+            . "🟢 ربات‌های فعال: <b>{$activeBots}</b> | 🔴 منقضی/متوقف: <b>{$expiredBots}</b>\n"
+            . "💵 کل واریزی شارژ کیف پول: <code>" . fmt_toman($totalCharged) . "</code>\n"
+            . "⚡ کل حجم تایید خودکار ربات‌ها: <code>" . fmt_toman($totalVerified) . "</code>\n"
+            . "📅 تعرفه ماهانه فعلی: <code>" . fmt_toman($monthly) . "</code>";
+
+        $kb = [
+            'inline_keyboard' => [
+                [
+                    ['text' => '💰 تغییر تعرفه ماهانه', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
+                    ['text' => '💳 تنظیم شماره کارت', 'callback_data' => 'adm_set_card', 'style' => 'primary'],
+                ],
+                [
+                    ['text' => '📦 افزودن بسته تایید خودکار', 'callback_data' => 'adm_add_pkg', 'style' => 'success'],
+                    ['text' => '💵 شارژ/کسر دستی کاربر', 'callback_data' => 'adm_adj_wallet', 'style' => 'success'],
+                ],
+                [
+                    ['text' => '📲 لینک وب‌هوک SMS من', 'callback_data' => 'adm_sms_link', 'style' => 'primary'],
+                    ['text' => '🔄 آپدیت هسته همه ربات‌ها', 'callback_data' => 'adm_sync_all'],
+                ],
+                [
+                    ['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home'],
+                ],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
         exit('OK');
     }
 
@@ -669,6 +764,28 @@ if ($callbackQuery) {
         exit('OK');
     }
 
+    // Import Mirza / KashiBot backup (.sql / .sql.gz)
+    if (preg_match('/^bot_import_(\d+)$/', $cbData, $m)) {
+        $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
+        if (!$bot) {
+            exit('OK');
+        }
+        user_set_step($fromId, 'await_import_backup', ['bot_id' => (int) $bot['id']]);
+        $txt = "📥 <b>ایمپورت / بازیابی بکاپ برای ربات @{$bot['bot_username']}</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "فایل بکاپ دیتابیس ربات قبلی خود (سازگار با <b>Mirza Pro</b> و <b>KashiBot</b>) را با فرمت <code>.sql</code> یا <code>.sql.gz</code> (حداکثر ۲۰ مگابایت) همینجا ارسال کنید.\n\n"
+            . "<blockquote>🔒 <b>امنیت و همگام‌سازی خودکار:</b>\n"
+            . "• قبل از جایگزینی، یک بکاپ اضطراری از دیتابیس فعلی گرفته می‌شود.\n"
+            . "• پس از ایمپورت، ساختار جداول (<code>table.php</code>)، دسترسی ادمین شما و کلید وب‌هوک SMS به‌صورت خودکار با KashiBot هماهنگ می‌شوند.</blockquote>";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '❌ انصراف و بازگشت به ربات', 'callback_data' => "bot_view_{$bot['id']}", 'style' => 'danger']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
     // Auto-backup settings menu
     if (preg_match('/^bot_backup_cfg_(\d+)$/', $cbData, $m)) {
         $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
@@ -975,12 +1092,61 @@ if ($callbackQuery) {
 // Message / Step Router
 // ─────────────────────────────────────────────────────────────
 if ($text === '/start' || $text === '/cancel' || $text === '🔙 منوی اصلی') {
-    send_main_menu($chatId, $user, $isAdmin);
+    send_main_menu($chatId, $user, $isAdmin, $text === '/start');
     exit('OK');
 }
 
 $step     = (string) ($user['step'] ?? 'none');
 $stepData = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+
+if ($step === 'await_import_backup') {
+    $botId = (int) ($stepData['bot_id'] ?? 0);
+    $doc   = $message['document'] ?? null;
+    if (!$doc || $botId <= 0) {
+        tg_send(
+            $chatId,
+            '📥 لطفاً فایل بکاپ را به صورت <b>Document (فایل)</b> با پسوند <code>.sql</code> یا <code>.sql.gz</code> ارسال کنید.',
+            ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'back_home', 'style' => 'danger']]]]
+        );
+        exit('OK');
+    }
+
+    $bot = get_owned_bot($botId, $fromId, $isAdmin);
+    user_set_step($fromId, 'none');
+    if (!$bot) {
+        tg_send($chatId, '❌ ربات یافت نشد.');
+        exit('OK');
+    }
+
+    tg_send($chatId, "⏳ در حال دانلود، ایمپورت بکاپ و همگام‌سازی جداول ربات <b>@{$bot['bot_username']}</b>... لطفاً صبر کنید.");
+    $res = import_child_bot_backup($bot, (string) $doc['file_id'], (string) ($doc['file_name'] ?? 'backup.sql'));
+    if ($res['ok']) {
+        tg_send(
+            $chatId,
+            "✅ <b>بکاپ با موفقیت روی ربات @{$bot['bot_username']} بازیابی و همگام‌سازی شد!</b>\n\n"
+            . "▫️ تمام کاربران، سرویس‌ها و تنظیمات منتقل شدند.\n"
+            . "▫️ جداول KashiBot و وب‌هوک SMS اختصاصی شما به‌روزرسانی شدند.",
+            [
+                'inline_keyboard' => [
+                    [['text' => '⚙️ مدیریت این ربات', 'callback_data' => "bot_view_{$botId}", 'style' => 'primary']],
+                    [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+                ],
+            ]
+        );
+    } else {
+        tg_send(
+            $chatId,
+            '❌ ' . h((string) $res['error']),
+            [
+                'inline_keyboard' => [
+                    [['text' => '🔄 تلاش مجدد ایمپورت', 'callback_data' => "bot_import_{$botId}", 'style' => 'primary']],
+                    [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+                ],
+            ]
+        );
+    }
+    exit('OK');
+}
 
 // Handle active conversational steps
 if ($step === 'await_charge_amount') {
