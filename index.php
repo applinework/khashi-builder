@@ -1561,33 +1561,168 @@ if ($callbackQuery) {
             tg_edit(
                 $chatId,
                 $msgId,
-                "📝 <b>مرحله ۱ از ۲ — محتوای پست:</b>\n\nمتن پست (یا عکس همراه با کپشن) را ارسال کنید.\nاز ایموجی‌هایی مثل ⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 🔗 ⭐️ استفاده کنید تا خودکار به <b>ایموجی پریمیوم متحرک</b> تبدیل شوند:",
-                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_channel_post', 'style' => 'danger']]]]
+                "📝 <b>مرحله ۱ — محتوای پست:</b>\n\n"
+                . "متن پست (یا عکس همراه با کپشن) را ارسال کنید.\n\n"
+                . "<blockquote>✨ <b>لیست ایموجی‌های پریمیوم (جایگزینی خودکار):</b>\n"
+                . "⚡️ سرعت | 🚀 راه‌اندازی | 💎 الماس | 🔥 ویژه | ✅ تایید\n"
+                . "📦 بسته | 💳 پرداخت | 👑 مدیریت | 🎁 هدیه | 📖 آموزش\n"
+                . "🔗 لینک | ⭐️ ستاره | 🛡 امنیت | ♻️ تمدید\n\n"
+                . "کپی سریع همه: <code>⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 📖 🔗 ⭐️ 🛡 ♻️</code></blockquote>",
+                [
+                    'inline_keyboard' => [
+                        [['text' => '📋 کپی لیست ایموجی‌های پریمیوم', 'copy_text' => ['text' => '⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 📖 🔗 ⭐️ 🛡 ♻️'], 'style' => 'primary']],
+                        [['text' => '❌ انصراف', 'callback_data' => 'adm_channel_post', 'style' => 'danger']],
+                    ],
+                ]
             );
             exit('OK');
         }
 
-        if ($cbData === 'adm_post_send_nobtn') {
-            $stepData = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
-            user_set_step($fromId, 'none');
-            $targetCh = trim(setting_get('post_channel', ''));
-            if ($targetCh === '' || empty($stepData)) {
+        if ($cbData === 'adm_post_add_btn') {
+            $draft = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            user_set_step($fromId, 'adm_await_post_btn_url', $draft);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🔗 <b>افزودن دکمه رنگی (مرحله ۱ از ۳):</b>\n\nابتدا <b>لینک دکمه</b> را ارسال کنید:\nمثال: <code>https://t.me/" . BOT_USERNAME . "</code>",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_post_draft_view', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_draft_view') {
+            $draft = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            user_set_step($fromId, 'adm_post_draft', $draft);
+            $btns = $draft['buttons'] ?? [];
+            $list = [];
+            foreach ($btns as $i => $b) {
+                $dot = ($b['style'] ?? '') === 'success' ? '🟢' : (($b['style'] ?? '') === 'danger' ? '🔴' : '🔵');
+                $list[] = ($i + 1) . ". {$dot} <b>" . h((string) $b['text']) . "</b> ⬅️ <code>" . h((string) $b['url']) . "</code>";
+            }
+            $txt = "📋 <b>آماده‌سازی پست کانال</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "🔘 دکمه‌های اضافه‌شده (" . count($btns) . " عدد):\n"
+                . (!empty($list) ? implode("\n", $list) : '<i>هنوز دکمه‌ای اضافه نشده است</i>');
+            $rows = [
+                [['text' => '➕ افزودن دکمه رنگی زیر پست', 'callback_data' => 'adm_post_add_btn', 'style' => 'primary']],
+                [['text' => '👁 پیش‌نمایش پست (تست در پیوی)', 'callback_data' => 'adm_post_preview', 'style' => 'primary']],
+                [['text' => '🚀 انتشار نهایی در کانال', 'callback_data' => 'adm_post_publish', 'style' => 'success']],
+            ];
+            if (!empty($btns)) {
+                $rows[] = [['text' => '🗑 حذف آخرین دکمه', 'callback_data' => 'adm_post_pop_btn', 'style' => 'danger']];
+            }
+            $rows[] = [['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']];
+            tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_post_btn_color_(primary|success|danger)$/', $cbData, $m)) {
+            $color = $m[1];
+            $draft = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            if (!empty($draft['pending_url']) && !empty($draft['pending_text'])) {
+                $draft['buttons']   = $draft['buttons'] ?? [];
+                $draft['buttons'][] = [
+                    'text'  => (string) $draft['pending_text'],
+                    'url'   => (string) $draft['pending_url'],
+                    'style' => $color,
+                ];
+                unset($draft['pending_url'], $draft['pending_text']);
+            }
+            user_set_step($fromId, 'adm_post_draft', $draft);
+
+            $btns = $draft['buttons'] ?? [];
+            $list = [];
+            foreach ($btns as $i => $b) {
+                $dot = ($b['style'] ?? '') === 'success' ? '🟢' : (($b['style'] ?? '') === 'danger' ? '🔴' : '🔵');
+                $list[] = ($i + 1) . ". {$dot} <b>" . h((string) $b['text']) . "</b> ⬅️ <code>" . h((string) $b['url']) . "</code>";
+            }
+            $txt = "✅ <b>دکمه رنگی اضافه شد!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "🔘 دکمه‌های فعلی (" . count($btns) . " عدد):\n" . implode("\n", $list);
+            $rows = [
+                [['text' => '➕ افزودن دکمه رنگی بعدی', 'callback_data' => 'adm_post_add_btn', 'style' => 'primary']],
+                [['text' => '👁 پیش‌نمایش پست (تست در پیوی)', 'callback_data' => 'adm_post_preview', 'style' => 'primary']],
+                [['text' => '🚀 انتشار نهایی در کانال', 'callback_data' => 'adm_post_publish', 'style' => 'success']],
+                [['text' => '🗑 حذف آخرین دکمه', 'callback_data' => 'adm_post_pop_btn', 'style' => 'danger']],
+                [['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']],
+            ];
+            tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_pop_btn') {
+            $draft = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            if (!empty($draft['buttons'])) {
+                array_pop($draft['buttons']);
+            }
+            user_set_step($fromId, 'adm_post_draft', $draft);
+            $btns = $draft['buttons'] ?? [];
+            $rows = [
+                [['text' => '➕ افزودن دکمه رنگی زیر پست', 'callback_data' => 'adm_post_add_btn', 'style' => 'primary']],
+                [['text' => '👁 پیش‌نمایش پست (تست در پیوی)', 'callback_data' => 'adm_post_preview', 'style' => 'primary']],
+                [['text' => '🚀 انتشار نهایی در کانال', 'callback_data' => 'adm_post_publish', 'style' => 'success']],
+                [['text' => '❌ انصراف و بازگشت', 'callback_data' => 'admin_panel', 'style' => 'danger']],
+            ];
+            tg_edit($chatId, $msgId, "🗑 آخرین دکمه حذف شد. تعداد دکمه‌های باقی‌مانده: <b>" . count($btns) . "</b>", ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_preview' || $cbData === 'adm_post_publish' || $cbData === 'adm_post_send_nobtn') {
+            $draft = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            $isPreview = ($cbData === 'adm_post_preview');
+            $targetCh  = $isPreview ? $chatId : trim(setting_get('post_channel', ''));
+
+            if ($targetCh === '' || empty($draft)) {
                 $panel = render_admin_panel('❌ اطلاعات پست یا کانال یافت نشد.');
                 tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
                 exit('OK');
             }
-            if (!empty($stepData['photo'])) {
-                $r = tg_call('sendPhoto', [
-                    'chat_id'    => $targetCh,
-                    'photo'      => $stepData['photo'],
-                    'caption'    => apply_premium_emojis_html((string) ($stepData['text'] ?? '')),
-                    'parse_mode' => 'HTML',
-                ]);
-            } else {
-                $r = tg_send($targetCh, (string) ($stepData['text'] ?? ''));
+
+            $kbRows = [];
+            if ($cbData !== 'adm_post_send_nobtn' && !empty($draft['buttons'])) {
+                foreach ($draft['buttons'] as $b) {
+                    $kbRows[] = [[
+                        'text'  => (string) $b['text'],
+                        'url'   => (string) $b['url'],
+                        'style' => (string) ($b['style'] ?? 'primary'),
+                    ]];
+                }
             }
+            $markup = !empty($kbRows) ? ['inline_keyboard' => $kbRows] : null;
+
+            if (!empty($draft['photo'])) {
+                $payload = [
+                    'chat_id'    => $targetCh,
+                    'photo'      => $draft['photo'],
+                    'caption'    => apply_premium_emojis_html((string) ($draft['text'] ?? '')),
+                    'parse_mode' => 'HTML',
+                ];
+                if ($markup !== null) {
+                    $payload['reply_markup'] = json_encode(apply_ordered_button_styles($markup), JSON_UNESCAPED_UNICODE);
+                }
+                $r = tg_call('sendPhoto', $payload);
+            } else {
+                $r = tg_send($targetCh, (string) ($draft['text'] ?? ''), $markup);
+            }
+
+            if ($isPreview) {
+                tg_send(
+                    $chatId,
+                    '👆 <b>پیش‌نمایش پست شما در بالا ارسال شد.</b> اگر تایید است روی انتشار بزنید:',
+                    [
+                        'inline_keyboard' => [
+                            [['text' => '🚀 انتشار نهایی در کانال', 'callback_data' => 'adm_post_publish', 'style' => 'success']],
+                            [['text' => '➕ افزودن دکمه رنگی دیگر', 'callback_data' => 'adm_post_add_btn', 'style' => 'primary']],
+                            [['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']],
+                        ],
+                    ]
+                );
+                exit('OK');
+            }
+
+            user_set_step($fromId, 'none');
             $notice = !empty($r['ok'])
-                ? "✅ پست با ایموجی پریمیوم با موفقیت در کانال <code>" . h($targetCh) . "</code> منتشر شد!"
+                ? "✅ پست با ایموجی پریمیوم و " . count($kbRows) . " دکمه رنگی با موفقیت در کانال <code>" . h((string) $targetCh) . "</code> منتشر شد!"
                 : '❌ خطا در ارسال به کانال: ' . h((string) ($r['description'] ?? 'ربات ادمین کانال نیست'));
             $panel = render_admin_panel($notice);
             tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
@@ -2188,16 +2323,17 @@ if ($isAdmin) {
             tg_send($chatId, '❌ لطفاً متن یا عکس پست را ارسال کنید.');
             exit('OK');
         }
-        user_set_step($fromId, 'adm_await_post_buttons', ['text' => $body, 'photo' => $pId]);
+        $draft = ['text' => $body, 'photo' => $pId, 'buttons' => []];
+        user_set_step($fromId, 'adm_post_draft', $draft);
         tg_send(
             $chatId,
-            "🔗 <b>مرحله ۲ از ۲ — دکمه‌های شیشه‌ای زیر پست:</b>\n\n"
-            . "هر دکمه را در یک خط با فرمت زیر ارسال کنید (همه دکمه‌ها رنگی و با آیکون پریمیوم می‌شوند):\n"
-            . "<code>🚀 شروع ربات | https://t.me/" . BOT_USERNAME . "\n📢 پشتیبانی | https://t.me/YourSupport</code>\n\n"
-            . "یا اگر دکمه نمی‌خواهید، روی دکمه زیر بزنید 👇",
+            "✅ <b>محتوای پست ذخیره شد!</b> (ایموجی‌ها خودکار به ایموجی پریمیوم متحرک تبدیل می‌شوند)\n\n"
+            . "حالا می‌توانید دکمه‌های شیشه‌ای رنگی زیر پست اضافه کنید، پیش‌نمایش ببینید یا مستقیم در کانال منتشر کنید 👇",
             [
                 'inline_keyboard' => [
-                    [['text' => '🚀 ارسال مستقیم بدون دکمه', 'callback_data' => 'adm_post_send_nobtn', 'style' => 'success']],
+                    [['text' => '➕ افزودن دکمه رنگی زیر پست', 'callback_data' => 'adm_post_add_btn', 'style' => 'primary']],
+                    [['text' => '👁 پیش‌نمایش پست (تست در پیوی)', 'callback_data' => 'adm_post_preview', 'style' => 'primary']],
+                    [['text' => '🚀 انتشار مستقیم بدون دکمه', 'callback_data' => 'adm_post_publish', 'style' => 'success']],
                     [['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']],
                 ],
             ]
@@ -2205,37 +2341,51 @@ if ($isAdmin) {
         exit('OK');
     }
 
-    if ($step === 'adm_await_post_buttons') {
-        user_set_step($fromId, 'none');
-        $targetCh = trim(setting_get('post_channel', ''));
-        $lines    = array_values(array_filter(array_map('trim', explode("\n", $text))));
-        $kbRows   = [];
-        foreach ($lines as $ln) {
-            $parts = array_map('trim', explode('|', $ln, 2));
-            if (count($parts) === 2 && $parts[0] !== '' && preg_match('#^https?://#i', $parts[1])) {
-                $kbRows[] = [['text' => $parts[0], 'url' => $parts[1]]];
-            }
+    if ($step === 'adm_await_post_btn_url') {
+        $url = trim($text);
+        if (!preg_match('#^https?://#i', $url)) {
+            $url = 'https://' . ltrim($url, '/');
         }
-        $markup = !empty($kbRows) ? ['inline_keyboard' => $kbRows] : null;
-        if (!empty($stepData['photo'])) {
-            $payload = [
-                'chat_id'    => $targetCh,
-                'photo'      => $stepData['photo'],
-                'caption'    => apply_premium_emojis_html((string) ($stepData['text'] ?? '')),
-                'parse_mode' => 'HTML',
-            ];
-            if ($markup !== null) {
-                $payload['reply_markup'] = json_encode(apply_ordered_button_styles($markup), JSON_UNESCAPED_UNICODE);
-            }
-            $r = tg_call('sendPhoto', $payload);
-        } else {
-            $r = tg_send($targetCh, (string) ($stepData['text'] ?? ''), $markup);
+        if (!filter_var($url, FILTER_VALIDATE_URL)) {
+            tg_send(
+                $chatId,
+                '❌ لینک واردشده معتبر نیست. لطفاً یک لینک صحیح ارسال کنید (مثال: <code>https://t.me/' . BOT_USERNAME . '</code>):',
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_post_draft_view', 'style' => 'danger']]]]
+            );
+            exit('OK');
         }
-        $notice = !empty($r['ok'])
-            ? "✅ پست با ایموجی پریمیوم و " . count($kbRows) . " دکمه شیشه‌ای در کانال <code>" . h($targetCh) . "</code> منتشر شد!"
-            : '❌ خطا در ارسال به کانال: ' . h((string) ($r['description'] ?? 'ربات ادمین کانال نیست'));
-        $panel = render_admin_panel($notice);
-        tg_send($chatId, $panel['text'], $panel['kb']);
+        $stepData['pending_url'] = $url;
+        user_set_step($fromId, 'adm_await_post_btn_text', $stepData);
+        tg_send(
+            $chatId,
+            "✏️ <b>مرحله ۲ از ۳ — متن نمایشی دکمه:</b>\n\nلینک ثبت شد: <code>" . h($url) . "</code>\nحالا <b>متن نمایشی روی دکمه</b> را بنویسید (مثال: <code>🚀 ورود به ربات</code>):",
+            ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_post_draft_view', 'style' => 'danger']]]]
+        );
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_post_btn_text') {
+        $btnText = trim($text);
+        if ($btnText === '') {
+            tg_send($chatId, '❌ متن دکمه نمی‌تواند خالی باشد.');
+            exit('OK');
+        }
+        $stepData['pending_text'] = $btnText;
+        user_set_step($fromId, 'adm_post_draft', $stepData);
+        tg_send(
+            $chatId,
+            "🎨 <b>مرحله ۳ از ۳ — انتخاب رنگ دکمه:</b>\n\nمتن دکمه: <b>" . h($btnText) . "</b>\nرنگ دکمه را انتخاب کنید 👇",
+            [
+                'inline_keyboard' => [
+                    [
+                        ['text' => 'آبی (Primary)', 'callback_data' => 'adm_post_btn_color_primary', 'style' => 'primary'],
+                        ['text' => 'سبز (Success)', 'callback_data' => 'adm_post_btn_color_success', 'style' => 'success'],
+                        ['text' => 'قرمز (Danger)', 'callback_data' => 'adm_post_btn_color_danger', 'style' => 'danger'],
+                    ],
+                    [['text' => '❌ انصراف', 'callback_data' => 'adm_post_draft_view', 'style' => 'danger']],
+                ],
+            ]
+        );
         exit('OK');
     }
 
