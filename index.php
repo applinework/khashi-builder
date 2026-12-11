@@ -75,6 +75,67 @@ if ((int) $user['is_banned'] === 1 && $fromId !== SUPER_ADMIN_ID) {
 
 $isAdmin = ($fromId === SUPER_ADMIN_ID);
 
+// ── Force Join Channel Check (for non-admin users) ──
+function check_user_force_join(int $userId): array
+{
+    $enabled = setting_get('force_join_enabled', '0') === '1';
+    $channel = trim(setting_get('force_join_channel', ''));
+    if (!$enabled || $channel === '') {
+        return ['ok' => true];
+    }
+    $res = tg_call('getChatMember', ['chat_id' => $channel, 'user_id' => $userId]);
+    if (empty($res['ok'])) {
+        // If bot is not admin in channel or channel invalid, don't lock out users
+        return ['ok' => true];
+    }
+    $status = (string) ($res['result']['status'] ?? '');
+    if (in_array($status, ['creator', 'administrator', 'member', 'restricted'], true)) {
+        return ['ok' => true];
+    }
+    $link = trim(setting_get('force_join_link', ''));
+    if ($link === '' && str_starts_with($channel, '@')) {
+        $link = 'https://t.me/' . ltrim($channel, '@');
+    }
+    return ['ok' => false, 'channel' => $channel, 'link' => $link];
+}
+
+function get_bot_monthly_price(int $botId): int
+{
+    $custom = trim(setting_get("bot_price_{$botId}", ''));
+    if ($custom !== '' && ctype_digit($custom)) {
+        return (int) $custom;
+    }
+    return (int) setting_get('monthly_price_toman', '550000');
+}
+
+if (!$isAdmin) {
+    $fj = check_user_force_join($fromId);
+    if (!$fj['ok']) {
+        if ($callbackQuery) {
+            tg_answer($cbId, '⚠️ ابتدا در کانال ما عضو شوید سپس روی «عضو شدم» بزنید.', true);
+        }
+        $fjRows = [];
+        if (!empty($fj['link'])) {
+            $fjRows[] = [['text' => '📢 عضویت در کانال', 'url' => $fj['link'], 'style' => 'primary']];
+        }
+        $fjRows[] = [['text' => '✅ عضو شدم (بررسی مجدد)', 'callback_data' => 'check_force_join', 'style' => 'success']];
+        $fjText = "🔒 <b>عضویت اجباری در کانال</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "برای استفاده از امکانات ربات‌ساز KashiBot، ابتدا در کانال زیر عضو شوید و سپس روی دکمه <b>«عضو شدم»</b> بزنید 👇";
+        if ($callbackQuery && $cbData === 'check_force_join') {
+            tg_edit($chatId, $msgId, $fjText, ['inline_keyboard' => $fjRows]);
+        } else {
+            tg_send($chatId, $fjText, ['inline_keyboard' => $fjRows]);
+        }
+        exit('OK');
+    } elseif ($callbackQuery && $cbData === 'check_force_join') {
+        tg_answer($cbId, '✅ عضویت شما تایید شد!', false);
+        $home = render_home_inline($user, false);
+        tg_edit($chatId, $msgId, $home['text'], $home['kb']);
+        exit('OK');
+    }
+}
+
 // ─────────────────────────────────────────────────────────────
 // Keyboards & View Renderers (100% Inline Keyboards)
 // ─────────────────────────────────────────────────────────────
@@ -133,8 +194,12 @@ function render_admin_panel(?string $notice = null): array
     $kb = [
         'inline_keyboard' => [
             [
-                ['text' => '👥 لیست ادمین‌ها و ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
+                ['text' => '👥 مدیریت ادمین‌ها و ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
                 ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
+            ],
+            [
+                ['text' => '✨ ارسال پست پریمیوم به کانال', 'callback_data' => 'adm_channel_post', 'style' => 'success'],
+                ['text' => '🔒 تنظیم عضویت اجباری', 'callback_data' => 'adm_force_join', 'style' => 'primary'],
             ],
             [
                 ['text' => '📢 پیام همگانی به ادمین‌ها', 'callback_data' => 'adm_bc_owners', 'style' => 'primary'],
@@ -145,7 +210,7 @@ function render_admin_panel(?string $notice = null): array
                 ['text' => '🚫 بن / آنبن کردن کاربر', 'callback_data' => 'adm_ban_toggle', 'style' => 'danger'],
             ],
             [
-                ['text' => '💰 افزایش/کاهش تعرفه ماهانه', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
+                ['text' => '💰 تغییر تعرفه ماهانه کل', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
                 ['text' => '💵 افزایش/کاهش موجودی کاربر', 'callback_data' => 'adm_adj_wallet', 'style' => 'success'],
             ],
             [
@@ -161,6 +226,63 @@ function render_admin_panel(?string $notice = null): array
             ],
             [
                 ['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary'],
+            ],
+        ],
+    ];
+    return ['text' => $txt, 'kb' => $kb];
+}
+
+function render_admin_bot_control(array $bot, ?string $notice = null): array
+{
+    $owner   = user_get((int) $bot['owner_id']);
+    $uTag    = ($owner && !empty($owner['username'])) ? '@' . h((string) $owner['username']) : 'بدون یوزرنیم';
+    $oBal    = (int) ($owner['balance'] ?? 0);
+    $isBan   = (int) ($owner['is_banned'] ?? 0) === 1;
+    $bId     = (int) $bot['id'];
+    $bPrice  = get_bot_monthly_price($bId);
+    $dLeft   = days_left((string) $bot['expires_at']);
+    $stLabel = $bot['status'] === 'active' ? '🟢 فعال' : ($bot['status'] === 'expired' ? '🔴 منقضی' : '🟡 متوقف');
+
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+    $txt = $prefix
+        . "🎛 <b>مدیریت ربات مشتری: @{$bot['bot_username']}</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "👤 مالک: {$uTag} (<code>{$bot['owner_id']}</code>)" . ($isBan ? ' 🚫 [بن‌شده]' : '') . "\n"
+        . "💳 کیف پول مالک: <code>" . fmt_toman($oBal) . "</code>\n"
+        . "📌 وضعیت ربات: <b>{$stLabel}</b>\n"
+        . "⏳ اعتبار اشتراک: <b>{$dLeft} روز</b> (تا <code>{$bot['expires_at']}</code>)\n"
+        . "💰 هزینه ماهانه اختصاصی: <code>" . fmt_toman($bPrice) . "</code>\n"
+        . "⚡ سقف باقی‌مانده تایید خودکار: <code>" . fmt_toman((int) $bot['quota_remaining']) . "</code>\n"
+        . "📈 کل حجم تاییدشده: <code>" . fmt_toman((int) $bot['quota_used_total']) . "</code>";
+
+    $toggleBtn = $bot['status'] === 'active'
+        ? ['text' => '⏸ توقف ربات', 'callback_data' => "adm_bot_toggle_{$bId}", 'style' => 'danger']
+        : ['text' => '▶️ فعال‌سازی ربات', 'callback_data' => "adm_bot_toggle_{$bId}", 'style' => 'success'];
+
+    $kb = [
+        'inline_keyboard' => [
+            [
+                ['text' => '💰 تغییر هزینه ماهانه این ربات', 'callback_data' => "adm_bot_price_{$bId}", 'style' => 'primary'],
+            ],
+            [
+                ['text' => '➕ ۳۰ روز اشتراک', 'callback_data' => "adm_bot_days_{$bId}_30", 'style' => 'success'],
+                ['text' => '➖ ۷ روز اشتراک', 'callback_data' => "adm_bot_days_{$bId}_-7", 'style' => 'danger'],
+            ],
+            [
+                ['text' => '🎁 تغییر سقف تایید خودکار', 'callback_data' => "adm_bot_quota_{$bId}", 'style' => 'success'],
+                ['text' => '💵 تغییر کیف پول مالک', 'callback_data' => "adm_bot_wallet_{$bId}", 'style' => 'success'],
+            ],
+            [
+                ['text' => '✉️ پیام به مالک', 'callback_data' => "adm_dm_pick_{$bot['owner_id']}", 'style' => 'primary'],
+                ['text' => '🗄 بکاپ فوری ربات', 'callback_data' => "adm_bot_backup_{$bId}", 'style' => 'success'],
+            ],
+            [
+                $toggleBtn,
+                ['text' => $isBan ? '✅ آنبن کردن مالک' : '🚫 بن کردن مالک', 'callback_data' => "adm_bot_ban_{$bId}", 'style' => $isBan ? 'success' : 'danger'],
+            ],
+            [
+                ['text' => '🔙 لیست ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
+                ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
             ],
         ],
     ];
@@ -241,7 +363,7 @@ function render_bot_detail(array $bot): array
     $autoRenew = (int) $bot['auto_renew'] === 1 ? '✅ روشن' : '❌ خاموش';
     $autoBk    = (int) $bot['auto_backup_enabled'] === 1 ? "✅ هر {$bot['auto_backup_hours']} ساعت" : '❌ خاموش';
     $lastBk    = $bot['last_backup_at'] ? date('Y-m-d H:i', strtotime((string) $bot['last_backup_at'])) : 'هنوز گرفته نشده';
-    $monthly   = (int) setting_get('monthly_price_toman', '550000');
+    $monthly   = get_bot_monthly_price((int) $bot['id']);
 
     $text = "🤖 <b>مدیریت ربات @{$bot['bot_username']}</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
@@ -879,7 +1001,7 @@ if ($callbackQuery) {
         if (!$bot) {
             exit('OK');
         }
-        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $monthly = get_bot_monthly_price($botId);
         $debit = wallet_debit($fromId, $monthly, 'bot_renew', "تمدید ۱ ماهه ربات @{$bot['bot_username']}", $botId);
         if (!$debit['ok']) {
             $deficit = $monthly - (int) $debit['balance'];
@@ -1209,39 +1331,266 @@ if ($callbackQuery) {
     if ($isAdmin) {
         if ($cbData === 'adm_admins_list') {
             $rows = db()->query(
-                "SELECT cb.*, u.username AS owner_username, u.first_name AS owner_name, u.balance AS owner_balance
+                "SELECT cb.*, u.username AS owner_username, u.first_name AS owner_name
                  FROM child_bots cb
                  LEFT JOIN users u ON u.id = cb.owner_id
                  WHERE cb.status != 'deleted'
                  ORDER BY cb.id DESC
-                 LIMIT 25"
+                 LIMIT 30"
             )->fetchAll();
 
+            $btns = [];
             if (!$rows) {
-                $txt = "👥 <b>لیست ادمین‌ها و ربات‌ها</b>\n━━━━━━━━━━━━━━━━━━━━\n\nهنوز هیچ رباتی ثبت نشده است.";
+                $txt = "👥 <b>مدیریت ادمین‌ها و ربات‌ها</b>\n━━━━━━━━━━━━━━━━━━━━\n\nهنوز هیچ رباتی ثبت نشده است.";
             } else {
-                $lines = ["👥 <b>لیست ادمین‌های سازنده ربات (" . count($rows) . " مورد)</b>\n━━━━━━━━━━━━━━━━━━━━\n"];
+                $txt = "👥 <b>مدیریت ادمین‌ها و ربات‌ها (" . count($rows) . " ربات)</b>\n"
+                    . "━━━━━━━━━━━━━━━━━━━━\n"
+                    . "روی هر ربات بزنید تا هزینه ماهانه اختصاصی، اشتراک، سقف، کیف پول مالک یا وضعیت آن را مدیریت کنید 👇";
                 foreach ($rows as $r) {
-                    $dot   = $r['status'] === 'active' ? '🟢' : ($r['status'] === 'expired' ? '🔴' : '🟡');
-                    $uTag  = !empty($r['owner_username']) ? '@' . h((string) $r['owner_username']) : h((string) ($r['owner_name'] ?: 'بدون نام'));
-                    $dLeft = days_left((string) $r['expires_at']);
-                    $lines[] = "{$dot} <b>@{$r['bot_username']}</b>\n"
-                        . "   👤 ادمین: {$uTag} (<code>{$r['owner_id']}</code>)\n"
-                        . "   💳 کیف پول: <code>" . fmt_toman((int) $r['owner_balance']) . "</code> | ⏳ {$dLeft} روز\n"
-                        . "   ⚡ سقف: <code>" . fmt_toman((int) $r['quota_remaining']) . "</code>";
+                    $uTag   = !empty($r['owner_username']) ? '@' . $r['owner_username'] : (string) $r['owner_id'];
+                    $dLeft  = days_left((string) $r['expires_at']);
+                    $style  = $r['status'] === 'active' ? 'success' : 'danger';
+                    $btns[] = [[
+                        'text'          => "@{$r['bot_username']} • {$uTag} • {$dLeft} روز",
+                        'callback_data' => 'adm_bot_manage_' . $r['id'],
+                        'style'         => $style,
+                    ]];
                 }
-                $txt = implode("\n\n", $lines);
             }
+            $btns[] = [['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success']];
+            $btns[] = [
+                ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
+                ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary'],
+            ];
+            tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $btns]);
+            exit('OK');
+        }
+
+        // Per-Bot Super Admin Management
+        if (preg_match('/^adm_bot_manage_(\d+)$/', $cbData, $m)) {
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([(int) $m[1]]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $v = render_admin_bot_control($bot);
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_price_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            user_set_step($fromId, 'adm_await_bot_price', ['bot_id' => $bId]);
+            $cur = get_bot_monthly_price($bId);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💰 <b>تنظیم هزینه ماهانه اختصاصی این ربات</b>\n\nتعرفه فعلی این ربات: <code>" . fmt_toman($cur) . "</code>\nمبلغ جدید را به تومان ارسال کنید (یا <code>0</code> برای بازگشت به تعرفه پیش‌فرض کل):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => "adm_bot_manage_{$bId}", 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_days_(\d+)_(-?\d+)$/', $cbData, $m)) {
+            $bId  = (int) $m[1];
+            $days = (int) $m[2];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $baseTs = max(time(), strtotime((string) $bot['expires_at']));
+                $newTs  = max(time() - 60, $baseTs + ($days * 86400));
+                $newExp = date('Y-m-d H:i:s', $newTs);
+                db()->prepare('UPDATE child_bots SET expires_at = ?, expiry_notified_stage = 0 WHERE id = ?')->execute([$newExp, $bId]);
+                if ($days > 0 && $bot['status'] !== 'active') {
+                    resume_child_bot($bot);
+                }
+                $bStmt->execute([$bId]);
+                $bot = $bStmt->fetch();
+                $v = render_admin_bot_control($bot, ($days > 0 ? "✅ {$days} روز به اشتراک اضافه شد." : "⚠️ " . abs($days) . " روز از اشتراک کسر شد."));
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_quota_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            user_set_step($fromId, 'adm_await_single_bot_quota', ['bot_id' => $bId]);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🎁 <b>افزایش/کاهش سقف تایید خودکار این ربات</b>\n\nمبلغ به تومان را ارسال کنید (مثبت برای افزایش مثل <code>2000000</code>، منفی برای کاهش مثل <code>-500000</code>):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => "adm_bot_manage_{$bId}", 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_wallet_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            user_set_step($fromId, 'adm_await_single_bot_wallet', ['bot_id' => $bId]);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💵 <b>افزایش/کاهش موجودی کیف پول مالک این ربات</b>\n\nمبلغ به تومان را ارسال کنید (مثبت برای شارژ، منفی برای کسر):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => "adm_bot_manage_{$bId}", 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_toggle_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                if ($bot['status'] === 'active') {
+                    suspend_child_bot($bot, 'suspended');
+                    $note = '⏸ ربات متوقف شد.';
+                } else {
+                    resume_child_bot($bot);
+                    $note = '▶️ ربات فعال شد.';
+                }
+                $bStmt->execute([$bId]);
+                $bot = $bStmt->fetch();
+                $v = render_admin_bot_control($bot, $note);
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_backup_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $res = backup_child_bot($bot, false);
+                if (!empty($res['ok']) && is_file((string) $res['file'])) {
+                    tg_send_document($chatId, (string) $res['file'], "🗄 بکاپ ربات @{$bot['bot_username']}", basename((string) $res['file']));
+                }
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_ban_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot && (int) $bot['owner_id'] !== SUPER_ADMIN_ID) {
+                $oRow = user_ensure((int) $bot['owner_id']);
+                $newBan = (int) $oRow['is_banned'] === 1 ? 0 : 1;
+                db()->prepare('UPDATE users SET is_banned = ? WHERE id = ?')->execute([$newBan, (int) $bot['owner_id']]);
+                $v = render_admin_bot_control($bot, $newBan === 1 ? '🚫 مالک ربات بن شد.' : '✅ مالک ربات آنبن شد.');
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        // Force Join Settings
+        if ($cbData === 'adm_force_join') {
+            $en   = setting_get('force_join_enabled', '0') === '1';
+            $chan = setting_get('force_join_channel', 'تنظیم نشده');
+            $link = setting_get('force_join_link', 'خودکار');
+            $txt = "🔒 <b>تنظیمات عضویت اجباری در کانال</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "📌 وضعیت: " . ($en ? '✅ روشن' : '❌ خاموش') . "\n"
+                . "📢 کانال: <code>" . h($chan) . "</code>\n"
+                . "🔗 لینک دعوت: <code>" . h($link) . "</code>\n\n"
+                . "⚠️ <i>ربات مادر باید در کانال مورد نظر ادمین باشد.</i>";
             $kb = [
                 'inline_keyboard' => [
-                    [['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success']],
-                    [
-                        ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel'],
-                        ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home'],
-                    ],
+                    [['text' => $en ? '❌ خاموش کردن عضویت اجباری' : '✅ روشن کردن عضویت اجباری', 'callback_data' => 'adm_fj_toggle', 'style' => $en ? 'danger' : 'success']],
+                    [['text' => '📢 تنظیم کانال عضویت اجباری', 'callback_data' => 'adm_fj_set', 'style' => 'primary']],
+                    [['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary']],
                 ],
             ];
             tg_edit($chatId, $msgId, $txt, $kb);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_fj_toggle') {
+            $next = setting_get('force_join_enabled', '0') === '1' ? '0' : '1';
+            setting_set('force_join_enabled', $next);
+            $panel = render_admin_panel($next === '1' ? '✅ عضویت اجباری روشن شد.' : '❌ عضویت اجباری خاموش شد.');
+            tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_fj_set') {
+            user_set_step($fromId, 'adm_await_fj_channel');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📢 <b>تنظیم کانال عضویت اجباری</b>\n\nآیدی کانال (مثلاً <code>@MyChannel</code> یا آیدی عددی <code>-1001234567890</code>) را ارسال کنید.\nاگر کانال خصوصی است، در خط دوم لینک دعوت را بفرستید:\n\n<code>@MyChannel</code>\nیا:\n<code>-1001234567890\nhttps://t.me/+abcdef</code>",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_force_join', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        // Premium Channel Post Builder (with animated emojis + colored inline buttons)
+        if ($cbData === 'adm_channel_post') {
+            $ch = trim(setting_get('post_channel', ''));
+            $txt = "✨ <b>ارسال پست با ایموجی پریمیوم و دکمه شیشه‌ای به کانال</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "📢 کانال مقصد فعلی: <code>" . h($ch !== '' ? $ch : 'تنظیم نشده') . "</code>\n\n"
+                . "<blockquote>🔥 تمام ایموجی‌های موجود در متن پست (⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 🔗 ⭐️ 🛡) به‌صورت خودکار به <b>ایموجی متحرک پریمیوم</b> تبدیل می‌شوند و دکمه‌های زیر پست نیز رنگی و با آیکون پریمیوم ارسال می‌گردند!</blockquote>";
+            $rows = [];
+            if ($ch !== '') {
+                $rows[] = [['text' => '📝 ساخت و ارسال پست جدید', 'callback_data' => 'adm_post_compose', 'style' => 'success']];
+            }
+            $rows[] = [['text' => '📢 تنظیم/تغییر کانال مقصد', 'callback_data' => 'adm_post_set_ch', 'style' => 'primary']];
+            $rows[] = [['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary']];
+            tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_set_ch') {
+            user_set_step($fromId, 'adm_await_post_ch');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📢 آیدی کانال مقصد را ارسال کنید (مثلاً <code>@MyChannel</code> یا <code>-1001234567890</code>).\n⚠️ مطمئن شوید ربات در کانال ادمین با دسترسی ارسال پست است:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_channel_post', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_compose') {
+            user_set_step($fromId, 'adm_await_post_body');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📝 <b>مرحله ۱ از ۲ — محتوای پست:</b>\n\nمتن پست (یا عکس همراه با کپشن) را ارسال کنید.\nاز ایموجی‌هایی مثل ⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 🔗 ⭐️ استفاده کنید تا خودکار به <b>ایموجی پریمیوم متحرک</b> تبدیل شوند:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_channel_post', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_post_send_nobtn') {
+            $stepData = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            user_set_step($fromId, 'none');
+            $targetCh = trim(setting_get('post_channel', ''));
+            if ($targetCh === '' || empty($stepData)) {
+                $panel = render_admin_panel('❌ اطلاعات پست یا کانال یافت نشد.');
+                tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
+                exit('OK');
+            }
+            if (!empty($stepData['photo'])) {
+                $r = tg_call('sendPhoto', [
+                    'chat_id'    => $targetCh,
+                    'photo'      => $stepData['photo'],
+                    'caption'    => apply_premium_emojis_html((string) ($stepData['text'] ?? '')),
+                    'parse_mode' => 'HTML',
+                ]);
+            } else {
+                $r = tg_send($targetCh, (string) ($stepData['text'] ?? ''));
+            }
+            $notice = !empty($r['ok'])
+                ? "✅ پست با ایموجی پریمیوم با موفقیت در کانال <code>" . h($targetCh) . "</code> منتشر شد!"
+                : '❌ خطا در ارسال به کانال: ' . h((string) ($r['description'] ?? 'ربات ادمین کانال نیست'));
+            $panel = render_admin_panel($notice);
+            tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
             exit('OK');
         }
 
@@ -1733,6 +2082,163 @@ if ($step === 'await_update_token') {
 
 // Super Admin steps
 if ($isAdmin) {
+    if ($step === 'adm_await_bot_price') {
+        $bId = (int) ($stepData['bot_id'] ?? 0);
+        user_set_step($fromId, 'none');
+        $val = parse_int_input($text);
+        if ($val === 0) {
+            setting_set("bot_price_{$bId}", '');
+            $note = '✅ هزینه ماهانه این ربات به تعرفه پیش‌فرض کل بازگشت.';
+        } else {
+            setting_set("bot_price_{$bId}", (string) $val);
+            $note = '✅ هزینه ماهانه اختصاصی این ربات به <code>' . fmt_toman($val) . '</code> تغییر یافت.';
+        }
+        $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? LIMIT 1");
+        $bStmt->execute([$bId]);
+        $bot = $bStmt->fetch();
+        $v = $bot ? render_admin_bot_control($bot, $note) : render_admin_panel($note);
+        tg_send($chatId, $v['text'], $v['kb']);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_single_bot_quota') {
+        $bId   = (int) ($stepData['bot_id'] ?? 0);
+        $delta = (int) preg_replace('/[^0-9\-]/', '', normalize_digits($text));
+        user_set_step($fromId, 'none');
+        $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? LIMIT 1");
+        $bStmt->execute([$bId]);
+        $bot = $bStmt->fetch();
+        if ($bot && $delta !== 0) {
+            $newQ = max(0, (int) $bot['quota_remaining'] + $delta);
+            db()->prepare('UPDATE child_bots SET quota_remaining = ? WHERE id = ?')->execute([$newQ, $bId]);
+            db()->prepare(
+                "INSERT INTO quota_logs (child_bot_id, owner_id, event_type, amount_toman, quota_after, note)
+                 VALUES (?, ?, 'admin_grant', ?, ?, 'تغییر دستی سقف توسط ادمین کل')"
+            )->execute([$bId, (int) $bot['owner_id'], $delta, $newQ]);
+            $bot['quota_remaining'] = $newQ;
+            $v = render_admin_bot_control($bot, '✅ سقف تایید خودکار به‌روزرسانی شد: <code>' . fmt_toman($newQ) . '</code>');
+            tg_send($chatId, $v['text'], $v['kb']);
+        } else {
+            $panel = render_admin_panel('❌ مبلغ نامعتبر است.');
+            tg_send($chatId, $panel['text'], $panel['kb']);
+        }
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_single_bot_wallet') {
+        $bId   = (int) ($stepData['bot_id'] ?? 0);
+        $delta = (int) preg_replace('/[^0-9\-]/', '', normalize_digits($text));
+        user_set_step($fromId, 'none');
+        $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? LIMIT 1");
+        $bStmt->execute([$bId]);
+        $bot = $bStmt->fetch();
+        if ($bot && $delta !== 0) {
+            $oId = (int) $bot['owner_id'];
+            if ($delta > 0) {
+                $bal = wallet_credit($oId, $delta, 'admin_adjust', 'افزایش موجودی توسط مدیریت', $bId);
+                $note = '✅ کیف پول مالک شارژ شد. موجودی جدید: <code>' . fmt_toman($bal) . '</code>';
+            } else {
+                $r = wallet_debit($oId, abs($delta), 'admin_adjust', 'کسر موجودی توسط مدیریت', $bId);
+                $note = $r['ok'] ? '✅ کسر شد. موجودی جدید: <code>' . fmt_toman($r['balance']) . '</code>' : '❌ موجودی مالک کافی نیست.';
+            }
+            $v = render_admin_bot_control($bot, $note);
+            tg_send($chatId, $v['text'], $v['kb']);
+        } else {
+            $panel = render_admin_panel('❌ مبلغ نامعتبر است.');
+            tg_send($chatId, $panel['text'], $panel['kb']);
+        }
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_fj_channel') {
+        user_set_step($fromId, 'none');
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $text))));
+        if (count($lines) >= 1) {
+            setting_set('force_join_channel', $lines[0]);
+            setting_set('force_join_link', $lines[1] ?? '');
+            setting_set('force_join_enabled', '1');
+            $notice = '✅ کانال عضویت اجباری ثبت و فعال شد: <code>' . h($lines[0]) . '</code>';
+        } else {
+            $notice = '❌ فرمت نامعتبر است.';
+        }
+        $panel = render_admin_panel($notice);
+        tg_send($chatId, $panel['text'], $panel['kb']);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_post_ch') {
+        user_set_step($fromId, 'none');
+        $ch = trim($text);
+        if ($ch !== '') {
+            setting_set('post_channel', $ch);
+            $notice = '✅ کانال مقصد پست‌ها ثبت شد: <code>' . h($ch) . '</code>';
+        } else {
+            $notice = '❌ آیدی کانال نامعتبر است.';
+        }
+        $panel = render_admin_panel($notice);
+        tg_send($chatId, $panel['text'], $panel['kb']);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_post_body') {
+        $photo = $message['photo'] ?? null;
+        $body  = $photo ? trim((string) ($message['caption'] ?? '')) : $text;
+        $pId   = $photo ? (string) end($photo)['file_id'] : '';
+        if ($body === '' && $pId === '') {
+            tg_send($chatId, '❌ لطفاً متن یا عکس پست را ارسال کنید.');
+            exit('OK');
+        }
+        user_set_step($fromId, 'adm_await_post_buttons', ['text' => $body, 'photo' => $pId]);
+        tg_send(
+            $chatId,
+            "🔗 <b>مرحله ۲ از ۲ — دکمه‌های شیشه‌ای زیر پست:</b>\n\n"
+            . "هر دکمه را در یک خط با فرمت زیر ارسال کنید (همه دکمه‌ها رنگی و با آیکون پریمیوم می‌شوند):\n"
+            . "<code>🚀 شروع ربات | https://t.me/" . BOT_USERNAME . "\n📢 پشتیبانی | https://t.me/YourSupport</code>\n\n"
+            . "یا اگر دکمه نمی‌خواهید، روی دکمه زیر بزنید 👇",
+            [
+                'inline_keyboard' => [
+                    [['text' => '🚀 ارسال مستقیم بدون دکمه', 'callback_data' => 'adm_post_send_nobtn', 'style' => 'success']],
+                    [['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']],
+                ],
+            ]
+        );
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_post_buttons') {
+        user_set_step($fromId, 'none');
+        $targetCh = trim(setting_get('post_channel', ''));
+        $lines    = array_values(array_filter(array_map('trim', explode("\n", $text))));
+        $kbRows   = [];
+        foreach ($lines as $ln) {
+            $parts = array_map('trim', explode('|', $ln, 2));
+            if (count($parts) === 2 && $parts[0] !== '' && preg_match('#^https?://#i', $parts[1])) {
+                $kbRows[] = [['text' => $parts[0], 'url' => $parts[1]]];
+            }
+        }
+        $markup = !empty($kbRows) ? ['inline_keyboard' => $kbRows] : null;
+        if (!empty($stepData['photo'])) {
+            $payload = [
+                'chat_id'    => $targetCh,
+                'photo'      => $stepData['photo'],
+                'caption'    => apply_premium_emojis_html((string) ($stepData['text'] ?? '')),
+                'parse_mode' => 'HTML',
+            ];
+            if ($markup !== null) {
+                $payload['reply_markup'] = json_encode(apply_ordered_button_styles($markup), JSON_UNESCAPED_UNICODE);
+            }
+            $r = tg_call('sendPhoto', $payload);
+        } else {
+            $r = tg_send($targetCh, (string) ($stepData['text'] ?? ''), $markup);
+        }
+        $notice = !empty($r['ok'])
+            ? "✅ پست با ایموجی پریمیوم و " . count($kbRows) . " دکمه شیشه‌ای در کانال <code>" . h($targetCh) . "</code> منتشر شد!"
+            : '❌ خطا در ارسال به کانال: ' . h((string) ($r['description'] ?? 'ربات ادمین کانال نیست'));
+        $panel = render_admin_panel($notice);
+        tg_send($chatId, $panel['text'], $panel['kb']);
+        exit('OK');
+    }
+
     if ($step === 'adm_await_bc_owners' || $step === 'adm_await_bc_all') {
         user_set_step($fromId, 'none');
         $onlyOwners = ($step === 'adm_await_bc_owners');

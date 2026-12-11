@@ -46,11 +46,13 @@ try {
     }
 
     // 2. Monthly Subscription Lifecycle (Warnings, Auto-Renew, Suspend)
-    $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
+    $defaultMonthly = (int) setting_get('monthly_price_toman', '550000');
     $bots = db()->query("SELECT * FROM child_bots WHERE status = 'active'")->fetchAll();
 
     foreach ($bots as $bot) {
-        $botId   = (int) $bot['id'];
+        $botId        = (int) $bot['id'];
+        $customPrice  = trim(setting_get("bot_price_{$botId}", ''));
+        $monthlyPrice = ($customPrice !== '' && ctype_digit($customPrice)) ? (int) $customPrice : $defaultMonthly;
         $ownerId = (int) $bot['owner_id'];
         $expTs   = strtotime((string) $bot['expires_at']);
         $remSec  = $expTs - time();
