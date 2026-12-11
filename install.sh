@@ -75,7 +75,7 @@ fi
 # Clone or update KashiBot template
 echo "[3/7] Daryaft / Update ghaleb khashi-bot..."
 if [[ -d "$INSTALL_DIR/template/khashi-bot/.git" ]]; then
-    git -C "$INSTALL_DIR/template/khashi-bot" pull --ff-only
+    git -c safe.directory="$INSTALL_DIR/template/khashi-bot" -C "$INSTALL_DIR/template/khashi-bot" pull --ff-only
 else
     rm -rf "$INSTALL_DIR/template/khashi-bot"
     git clone --depth 1 "$TEMPLATE_REPO" "$INSTALL_DIR/template/khashi-bot"
