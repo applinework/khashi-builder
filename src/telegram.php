@@ -28,12 +28,11 @@ function tg_call_with_token(string $token, string $method, array $params = [], i
 }
 
 /**
- * Upgrades key emojis in HTML message text (outside <code> tags) to animated
- * Telegram Premium <tg-emoji> tags (Bot API 9.4+).
+ * Built-in verified Telegram Premium animated emoji pack.
  */
-function apply_premium_emojis_html(string $html): string
+function builtin_premium_emoji_map(): array
 {
-    static $map = [
+    return [
         '⚡️' => '5386367538735104399',
         '⚡'  => '5386367538735104399',
         '🚀' => '5445284980978621387',
@@ -50,7 +49,106 @@ function apply_premium_emojis_html(string $html): string
         '⭐'  => '5438496463044752972',
         '🛡' => '5416117059207572332',
         '♻️' => '5375296873982604963',
+        '👍' => '5368324170671202286',
+        '🤝' => '5372981976804366741',
+        '💬' => '5465665476971471368',
+        '📝' => '5334544901428229844',
     ];
+}
+
+/**
+ * Returns all imported custom emoji packs stored in Master DB settings.
+ */
+function get_imported_emoji_packs(): array
+{
+    if (!function_exists('setting_get')) {
+        return [];
+    }
+    $raw = setting_get('custom_emoji_packs', '');
+    $decoded = $raw !== '' ? json_decode($raw, true) : [];
+    return is_array($decoded) ? $decoded : [];
+}
+
+/**
+ * Merges built-in pack + all imported Telegram emoji packs into a single emoji => id map.
+ */
+function get_merged_premium_emoji_map(): array
+{
+    static $merged = null;
+    if (is_array($merged)) {
+        return $merged;
+    }
+    $merged = builtin_premium_emoji_map();
+    foreach (get_imported_emoji_packs() as $pack) {
+        if (!empty($pack['emojis']) && is_array($pack['emojis'])) {
+            foreach ($pack['emojis'] as $em => $id) {
+                if (!isset($merged[$em])) {
+                    $merged[$em] = (string) $id;
+                }
+            }
+        }
+    }
+    return $merged;
+}
+
+/**
+ * Imports any public Telegram custom emoji pack via getStickerSet (accepts t.me/addemoji/Name or Name).
+ */
+function import_telegram_emoji_pack(string $input): array
+{
+    $name = trim($input);
+    if (preg_match('#t\.me/addemoji/([A-Za-z0-9_]+)#i', $name, $m)) {
+        $name = $m[1];
+    }
+    $name = preg_replace('/[^A-Za-z0-9_]/', '', $name);
+    if ($name === '') {
+        return ['ok' => false, 'error' => 'نام یا لینک پک ایموجی معتبر نیست. مثال: https://t.me/addemoji/NewsEmoji'];
+    }
+
+    $res = tg_call('getStickerSet', ['name' => $name]);
+    if (empty($res['ok']) || empty($res['result']['stickers'])) {
+        return ['ok' => false, 'error' => 'پک ایموجی در تلگرام یافت نشد: ' . ($res['description'] ?? $name)];
+    }
+
+    $set = $res['result'];
+    $emojis = [];
+    foreach ($set['stickers'] as $st) {
+        $cid = (string) ($st['custom_emoji_id'] ?? '');
+        $em  = (string) ($st['emoji'] ?? '');
+        if ($cid !== '' && $em !== '' && !isset($emojis[$em])) {
+            $emojis[$em] = $cid;
+        }
+    }
+
+    if (empty($emojis)) {
+        return ['ok' => false, 'error' => 'این پک شامل ایموجی پریمیوم (Custom Emoji) نیست.'];
+    }
+
+    $packs = get_imported_emoji_packs();
+    $packs[$name] = [
+        'name'   => $name,
+        'title'  => (string) ($set['title'] ?? $name),
+        'count'  => count($emojis),
+        'emojis' => $emojis,
+    ];
+    setting_set('custom_emoji_packs', json_encode($packs, JSON_UNESCAPED_UNICODE));
+
+    return [
+        'ok'     => true,
+        'name'   => $name,
+        'title'  => (string) ($set['title'] ?? $name),
+        'count'  => count($emojis),
+        'sample' => implode(' ', array_slice(array_keys($emojis), 0, 20)),
+    ];
+}
+
+/**
+ * Upgrades key emojis in HTML message text (outside <code> tags) to animated
+ * Telegram Premium <tg-emoji> tags (Bot API 9.4+).
+ */
+function apply_premium_emojis_html(string $html): string
+{
+    $map = get_merged_premium_emoji_map();
 
     // Split by <code>...</code> and <tg-emoji...>...</tg-emoji> so we never touch code blocks or already-wrapped emojis
     $parts = preg_split('/(<code\b[^>]*>.*?<\/code>|<tg-emoji\b[^>]*>.*?<\/tg-emoji>)/isu', $html, -1, PREG_SPLIT_DELIM_CAPTURE);

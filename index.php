@@ -1530,18 +1530,108 @@ if ($callbackQuery) {
 
         // Premium Channel Post Builder (with animated emojis + colored inline buttons)
         if ($cbData === 'adm_channel_post') {
-            $ch = trim(setting_get('post_channel', ''));
+            $ch    = trim(setting_get('post_channel', ''));
+            $packs = get_imported_emoji_packs();
+            $totalEmojis = count(get_merged_premium_emoji_map());
             $txt = "✨ <b>ارسال پست با ایموجی پریمیوم و دکمه شیشه‌ای به کانال</b>\n"
                 . "━━━━━━━━━━━━━━━━━━━━\n"
-                . "📢 کانال مقصد فعلی: <code>" . h($ch !== '' ? $ch : 'تنظیم نشده') . "</code>\n\n"
-                . "<blockquote>🔥 تمام ایموجی‌های موجود در متن پست (⚡️ 🚀 💎 🔥 ✅ 📦 💳 👑 🎁 🔗 ⭐️ 🛡) به‌صورت خودکار به <b>ایموجی متحرک پریمیوم</b> تبدیل می‌شوند و دکمه‌های زیر پست نیز رنگی و با آیکون پریمیوم ارسال می‌گردند!</blockquote>";
+                . "📢 کانال مقصد فعلی: <code>" . h($ch !== '' ? $ch : 'تنظیم نشده') . "</code>\n"
+                . "🎨 پک‌های ایموجی فعال: <b>" . (count($packs) + 1) . " پک</b> (<b>{$totalEmojis}</b> ایموجی متحرک)\n\n"
+                . "<blockquote>🔥 هر ایموجی از پک‌های فعال را در متن پست بگذارید، به‌صورت خودکار به <b>ایموجی متحرک پریمیوم</b> تبدیل می‌شود!</blockquote>";
             $rows = [];
             if ($ch !== '') {
                 $rows[] = [['text' => '📝 ساخت و ارسال پست جدید', 'callback_data' => 'adm_post_compose', 'style' => 'success']];
             }
-            $rows[] = [['text' => '📢 تنظیم/تغییر کانال مقصد', 'callback_data' => 'adm_post_set_ch', 'style' => 'primary']];
+            $rows[] = [
+                ['text' => '🎨 پک‌های ایموجی پریمیوم (' . (count($packs) + 1) . ')', 'callback_data' => 'adm_emoji_packs', 'style' => 'primary'],
+                ['text' => '📢 تنظیم کانال مقصد', 'callback_data' => 'adm_post_set_ch', 'style' => 'primary'],
+            ];
             $rows[] = [['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary']];
             tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        // Premium Emoji Packs Manager (Built-in + 1-click official packs + custom t.me/addemoji/ import)
+        if ($cbData === 'adm_emoji_packs') {
+            $packs = get_imported_emoji_packs();
+            $total = count(get_merged_premium_emoji_map());
+            $txt = "🎨 <b>مدیریت پکیج‌های ایموجی پریمیوم</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "📊 کل ایموجی‌های متحرک فعال: <b>{$total} ایموجی</b>\n\n"
+                . "از دکمه‌های زیر می‌توانید پک‌های معروف تلگرام را با <b>یک کلیک</b> اضافه کنید یا لینک هر پک دلخواه (<code>t.me/addemoji/...</code>) را ایمپورت نمایید 👇";
+
+            $rows = [
+                [['text' => '➕ ایمپورت پک دلخواه (لینک t.me/addemoji/...)', 'callback_data' => 'adm_emoji_import', 'style' => 'success']],
+                [
+                    ['text' => '📥 نصب پک TgAndroidIcons', 'callback_data' => 'adm_emoji_quick_TgAndroidIcons', 'style' => 'primary'],
+                    ['text' => '📥 نصب پک tgmacicons', 'callback_data' => 'adm_emoji_quick_tgmacicons', 'style' => 'primary'],
+                ],
+                [
+                    ['text' => '📥 نصب پک NewsEmoji', 'callback_data' => 'adm_emoji_quick_NewsEmoji', 'style' => 'primary'],
+                    ['text' => '📥 نصب پک RoboEmoji', 'callback_data' => 'adm_emoji_quick_RoboEmoji', 'style' => 'primary'],
+                ],
+                [
+                    ['text' => '📥 نصب پک FinanceEmoji', 'callback_data' => 'adm_emoji_quick_FinanceEmoji', 'style' => 'primary'],
+                    ['text' => '📥 نصب پک RestrictedEmoji', 'callback_data' => 'adm_emoji_quick_RestrictedEmoji', 'style' => 'primary'],
+                ],
+                [['text' => '📋 کپی همه ایموجی‌های فعال (' . $total . ')', 'copy_text' => ['text' => implode(' ', array_slice(array_keys(get_merged_premium_emoji_map()), 0, 80))], 'style' => 'success']],
+            ];
+
+            foreach ($packs as $pName => $pInfo) {
+                $rows[] = [[
+                    'text'          => "🗑 حذف پک {$pInfo['title']} ({$pInfo['count']} ایموجی)",
+                    'callback_data' => 'adm_emoji_del_' . $pName,
+                    'style'         => 'danger',
+                ]];
+            }
+            $rows[] = [
+                ['text' => '📝 ساخت پست جدید', 'callback_data' => 'adm_post_compose', 'style' => 'success'],
+                ['text' => '🔙 بازگشت', 'callback_data' => 'adm_channel_post', 'style' => 'primary'],
+            ];
+            tg_edit($chatId, $msgId, $txt, ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_emoji_quick_([A-Za-z0-9_]+)$/', $cbData, $m)) {
+            $res = import_telegram_emoji_pack($m[1]);
+            $note = !empty($res['ok'])
+                ? "✅ پک <b>" . h((string) $res['title']) . "</b> با <b>{$res['count']} ایموجی متحرک</b> اضافه شد!\n\nنمونه: {$res['sample']}"
+                : '❌ ' . h((string) ($res['error'] ?? 'خطا در ایمپورت پک'));
+            tg_edit(
+                $chatId,
+                $msgId,
+                $note,
+                [
+                    'inline_keyboard' => [
+                        [['text' => '🎨 بازگشت به پک‌های ایموجی', 'callback_data' => 'adm_emoji_packs', 'style' => 'primary']],
+                        [['text' => '📝 ساخت پست با این ایموجی‌ها', 'callback_data' => 'adm_post_compose', 'style' => 'success']],
+                    ],
+                ]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_emoji_import') {
+            user_set_step($fromId, 'adm_await_emoji_pack');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "📥 <b>ایمپورت پک ایموجی پریمیوم دلخواه</b>\n\nلینک پک ایموجی تلگرام (مثل <code>https://t.me/addemoji/NewsEmoji</code>) یا نام کوتاه پک را ارسال کنید تا تمام ایموجی‌های آن خودکار به ربات اضافه شوند:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_emoji_packs', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_emoji_del_([A-Za-z0-9_]+)$/', $cbData, $m)) {
+            $packs = get_imported_emoji_packs();
+            unset($packs[$m[1]]);
+            setting_set('custom_emoji_packs', json_encode($packs, JSON_UNESCAPED_UNICODE));
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🗑 پک <code>" . h($m[1]) . "</code> حذف شد.",
+                [['inline_keyboard' => [[['text' => '🎨 بازگشت به پک‌های ایموجی', 'callback_data' => 'adm_emoji_packs', 'style' => 'primary']]]]][0]
+            );
             exit('OK');
         }
 
@@ -2298,6 +2388,26 @@ if ($isAdmin) {
         }
         $panel = render_admin_panel($notice);
         tg_send($chatId, $panel['text'], $panel['kb']);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_emoji_pack') {
+        user_set_step($fromId, 'none');
+        $res = import_telegram_emoji_pack($text);
+        if (!empty($res['ok'])) {
+            $msg = "✅ پک <b>" . h((string) $res['title']) . "</b> با موفقیت اضافه شد!\n"
+                . "🎨 تعداد ایموجی‌های اضافه‌شده: <b>{$res['count']}</b>\n\n"
+                . "نمونه: {$res['sample']}";
+        } else {
+            $msg = '❌ ' . h((string) ($res['error'] ?? 'خطا در ایمپورت پک'));
+        }
+        tg_send($chatId, $msg, [
+            'inline_keyboard' => [
+                [['text' => '🎨 مدیریت پک‌های ایموجی', 'callback_data' => 'adm_emoji_packs', 'style' => 'primary']],
+                [['text' => '📝 ساخت پست جدید', 'callback_data' => 'adm_post_compose', 'style' => 'success']],
+                [['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary']],
+            ],
+        ]);
         exit('OK');
     }
 
