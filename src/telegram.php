@@ -28,11 +28,87 @@ function tg_call_with_token(string $token, string $method, array $params = [], i
 }
 
 /**
- * Ensures EVERY inline button has a clean, consistent Telegram Bot API 9.4 color style
- * (never leaving any button with the default colorless style):
- * - danger  (Red)   : delete, cancel, reject, ban, pause/stop
- * - success (Green) : pay, charge, approve, renew, buy, backup, enable, add
- * - primary (Blue)  : navigation, create, manage, links, copy, guides, home/back, all other buttons
+ * Upgrades key emojis in HTML message text (outside <code> tags) to animated
+ * Telegram Premium <tg-emoji> tags (Bot API 9.4+).
+ */
+function apply_premium_emojis_html(string $html): string
+{
+    static $map = [
+        '⚡️' => '5386367538735104399',
+        '⚡'  => '5386367538735104399',
+        '🚀' => '5445284980978621387',
+        '📦' => '5433653135799228968',
+        '💳' => '5409048419211682843',
+        '💎' => '5427009714745517609',
+        '👑' => '5373012449597335010',
+        '🎁' => '5424972470023104089',
+        '📖' => '5334882760735598374',
+        '🔗' => '5427168083074628963',
+        '✅' => '5206607081334906820',
+        '🔥' => '5424818078833715060',
+        '⭐️' => '5438496463044752972',
+        '⭐'  => '5438496463044752972',
+        '🛡' => '5416117059207572332',
+        '♻️' => '5375296873982604963',
+    ];
+
+    // Split by <code>...</code> and <tg-emoji...>...</tg-emoji> so we never touch code blocks or already-wrapped emojis
+    $parts = preg_split('/(<code\b[^>]*>.*?<\/code>|<tg-emoji\b[^>]*>.*?<\/tg-emoji>)/isu', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if (!is_array($parts)) {
+        return $html;
+    }
+
+    foreach ($parts as $i => $segment) {
+        if ($i % 2 === 1) {
+            continue;
+        }
+        foreach ($map as $emoji => $id) {
+            if (str_contains($segment, $emoji)) {
+                $segment = str_replace($emoji, "<tg-emoji emoji-id=\"{$id}\">{$emoji}</tg-emoji>", $segment);
+            }
+        }
+        $parts[$i] = $segment;
+    }
+
+    return implode('', $parts);
+}
+
+/**
+ * Resolves a verified animated Telegram Premium icon_custom_emoji_id for an inline button.
+ */
+function resolve_button_premium_icon(string $label): string
+{
+    $rules = [
+        ['5445284980978621387', ['ساخت ربات', 'ربات جدید', '🚀']],
+        ['5427009714745517609', ['تعرفه', 'بسته', 'طلایی', '💎']],
+        ['5409048419211682843', ['کیف پول', 'شارژ', 'پرداخت', 'شماره کارت', 'تومان', '💳', '💵']],
+        ['5375296873982604963', ['تمدید', 'آپدیت', 'تولید لینک', 'تغییر', '🔄', '🔁']],
+        ['5373012449597335010', ['مدیریت کل', 'ادمین', '👑']],
+        ['5433653135799228968', ['ربات‌های من', 'لیست ربات', 'ایمپورت', 'بکاپ', '📦', '🗄', '📥']],
+        ['5427168083074628963', ['لینک', 'کپی', 'وب‌هوک', '🔗', '📋']],
+        ['5334882760735598374', ['آموزش', 'راهنما', 'آیفون', 'اندروید', '📖', '🍎']],
+        ['5465665476971471368', ['پیام', 'پشتیبانی', 'همگانی', '📢', '📣', '✉️', '🛟']],
+        ['5424972470023104089', ['سقف', 'هدیه', '🎁']],
+        ['5206607081334906820', ['تایید', 'فعال', '✅', '▶️']],
+        ['5416117059207572332', ['بن', 'حذف', 'لغو', 'انصراف', 'رد', 'توقف', 'خاموش', '🚫', '🗑', '❌', '⏸']],
+        ['5334544901428229844', ['تراکنش', 'دلخواه', 'فیش', '📊', '✏️', '📸']],
+        ['5386367538735104399', ['صفحه اصلی', 'بازگشت', '🏠', '🔙']],
+    ];
+
+    foreach ($rules as [$emojiId, $keywords]) {
+        foreach ($keywords as $kw) {
+            if (mb_stripos($label, $kw) !== false) {
+                return $emojiId;
+            }
+        }
+    }
+    return '5438496463044752972'; // Animated star fallback
+}
+
+/**
+ * Ensures EVERY inline button has:
+ * 1) A clean, consistent Telegram Bot API 9.4 color style (zero default/gray buttons)
+ * 2) An animated Telegram Premium icon_custom_emoji_id (with leading duplicate emoji stripped)
  */
 function apply_ordered_button_styles(array $replyMarkup): array
 {
@@ -48,28 +124,40 @@ function apply_ordered_button_styles(array $replyMarkup): array
             continue;
         }
         foreach ($row as $bIdx => $btn) {
-            if (!is_array($btn) || !empty($btn['style'])) {
+            if (!is_array($btn)) {
                 continue;
             }
             $label = (string) ($btn['text'] ?? '');
-            $style = 'primary';
 
-            foreach ($dangerKeywords as $kw) {
-                if (mb_stripos($label, $kw) !== false) {
-                    $style = 'danger';
-                    break;
-                }
-            }
-            if ($style === 'primary') {
-                foreach ($successKeywords as $kw) {
+            // 1. Color style
+            if (empty($btn['style'])) {
+                $style = 'primary';
+                foreach ($dangerKeywords as $kw) {
                     if (mb_stripos($label, $kw) !== false) {
-                        $style = 'success';
+                        $style = 'danger';
                         break;
                     }
                 }
+                if ($style === 'primary') {
+                    foreach ($successKeywords as $kw) {
+                        if (mb_stripos($label, $kw) !== false) {
+                            $style = 'success';
+                            break;
+                        }
+                    }
+                }
+                $replyMarkup['inline_keyboard'][$rIdx][$bIdx]['style'] = $style;
             }
 
-            $replyMarkup['inline_keyboard'][$rIdx][$bIdx]['style'] = $style;
+            // 2. Animated Premium icon_custom_emoji_id
+            if (empty($btn['icon_custom_emoji_id']) && $label !== '') {
+                $replyMarkup['inline_keyboard'][$rIdx][$bIdx]['icon_custom_emoji_id'] = resolve_button_premium_icon($label);
+                // Strip leading static Unicode emoji to avoid duplicate icon next to the animated one
+                $cleanText = preg_replace('/^[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{FE0F}\x{200D}]+\s*/u', '', $label);
+                if (is_string($cleanText) && trim($cleanText) !== '') {
+                    $replyMarkup['inline_keyboard'][$rIdx][$bIdx]['text'] = trim($cleanText);
+                }
+            }
         }
     }
 
@@ -89,6 +177,9 @@ function tg_call(string $method, array $params = [], int $timeout = 15): array
 
 function tg_send(int|string $chatId, string $text, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
 {
+    if (strtoupper($parseMode) === 'HTML') {
+        $text = apply_premium_emojis_html($text);
+    }
     $payload = [
         'chat_id'                  => $chatId,
         'text'                     => $text,
@@ -103,6 +194,9 @@ function tg_send(int|string $chatId, string $text, ?array $replyMarkup = null, s
 
 function tg_edit(int|string $chatId, int $messageId, string $text, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
 {
+    if (strtoupper($parseMode) === 'HTML') {
+        $text = apply_premium_emojis_html($text);
+    }
     $payload = [
         'chat_id'                  => $chatId,
         'message_id'               => $messageId,
@@ -118,6 +212,9 @@ function tg_edit(int|string $chatId, int $messageId, string $text, ?array $reply
 
 function tg_edit_caption(int|string $chatId, int $messageId, string $caption, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
 {
+    if (strtoupper($parseMode) === 'HTML') {
+        $caption = apply_premium_emojis_html($caption);
+    }
     $payload = [
         'chat_id'    => $chatId,
         'message_id' => $messageId,
