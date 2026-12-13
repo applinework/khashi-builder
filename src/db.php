@@ -19,7 +19,30 @@ function db(): PDO
         PDO::ATTR_EMULATE_PREPARES   => false,
     ]);
     $pdo->exec("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci");
+    ensure_builder_schema_upgrades($pdo);
     return $pdo;
+}
+
+/**
+ * Non-destructive, idempotent schema upgrade for existing live databases.
+ * Never drops or alters existing data — only adds new columns/settings if absent.
+ */
+function ensure_builder_schema_upgrades(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM `child_bots` LIKE 'bot_type'")->fetch();
+        if (!$col) {
+            $pdo->exec("ALTER TABLE `child_bots` ADD COLUMN `bot_type` ENUM('vpn','shop') NOT NULL DEFAULT 'vpn' AFTER `owner_id`");
+        }
+        $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('shop_monthly_price_toman', '550000')");
+    } catch (Throwable $e) {
+        error_log('Schema upgrade check warning: ' . $e->getMessage());
+    }
 }
 
 function db_admin(): PDO

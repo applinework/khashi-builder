@@ -68,6 +68,90 @@ function generate_unique_amount(int $baseAmount): int
 }
 
 /**
+ * Fetches live USD/USDT rate in Toman (cached for 3 minutes so bot responses stay instant).
+ * Uses Nobitex public market API with graceful fallback to last cached value.
+ */
+function get_live_usd_toman(bool $forceRefresh = false): array
+{
+    $cacheFile = (defined('STORAGE_DIR') ? STORAGE_DIR : sys_get_temp_dir()) . '/usd_rate_cache.json';
+    $cached = is_file($cacheFile) ? json_decode((string) @file_get_contents($cacheFile), true) : null;
+
+    if (!$forceRefresh && is_array($cached) && !empty($cached['toman']) && (time() - (int) ($cached['ts'] ?? 0)) < 180) {
+        return $cached;
+    }
+
+    $toman = 0;
+    $source = 'Nobitex';
+
+    // Primary: Nobitex USDT/RLS public API
+    $ch = curl_init('https://api.nobitex.ir/market/stats?srcCurrency=usdt&dstCurrency=rls');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 4,
+        CURLOPT_CONNECTTIMEOUT => 2,
+        CURLOPT_USERAGENT      => 'KhashiBuilder/2.0',
+    ]);
+    $raw = @curl_exec($ch);
+    curl_close($ch);
+
+    if (is_string($raw) && $raw !== '') {
+        $json = json_decode($raw, true);
+        $latestRial = (float) ($json['stats']['usdt-rls']['latest'] ?? 0);
+        if ($latestRial > 100000) {
+            $toman = (int) round($latestRial / 10);
+        }
+    }
+
+    // Fallback: Tetherland public API
+    if ($toman <= 0) {
+        $ch2 = curl_init('https://api.tetherland.com/currencies');
+        curl_setopt_array($ch2, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 4,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_USERAGENT      => 'KhashiBuilder/2.0',
+        ]);
+        $raw2 = @curl_exec($ch2);
+        curl_close($ch2);
+        if (is_string($raw2) && $raw2 !== '') {
+            $j2 = json_decode($raw2, true);
+            $val = (float) ($j2['data']['currencies']['USDT']['price'] ?? 0);
+            if ($val > 10000) {
+                $toman = (int) round($val);
+                $source = 'Tetherland';
+            }
+        }
+    }
+
+    if ($toman > 0) {
+        $result = [
+            'ok'     => true,
+            'toman'  => $toman,
+            'source' => $source,
+            'time'   => date('H:i'),
+            'ts'     => time(),
+        ];
+        @file_put_contents($cacheFile, json_encode($result, JSON_UNESCAPED_UNICODE));
+        return $result;
+    }
+
+    if (is_array($cached) && !empty($cached['toman'])) {
+        return $cached;
+    }
+
+    return ['ok' => false, 'toman' => 0, 'source' => '-', 'time' => date('H:i'), 'ts' => time()];
+}
+
+function format_live_usd_line(): string
+{
+    $usd = get_live_usd_toman();
+    if (!empty($usd['ok']) && (int) $usd['toman'] > 0) {
+        return "💵 نرخ لحظه‌ای دلار: <code>" . number_format((int) $usd['toman']) . "</code> تومان (بروزرسانی <code>{$usd['time']}</code>)";
+    }
+    return "💵 نرخ لحظه‌ای دلار: <i>در دسترس نیست</i>";
+}
+
+/**
  * Parses an Iranian bank SMS and returns candidate deposit amounts (integers)
  * ONLY if the SMS represents an incoming deposit (not a withdrawal/purchase).
  */

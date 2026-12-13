@@ -99,11 +99,14 @@ function check_user_force_join(int $userId): array
     return ['ok' => false, 'channel' => $channel, 'link' => $link];
 }
 
-function get_bot_monthly_price(int $botId): int
+function get_bot_monthly_price(int $botId, string $botType = 'vpn'): int
 {
     $custom = trim(setting_get("bot_price_{$botId}", ''));
     if ($custom !== '' && ctype_digit($custom)) {
         return (int) $custom;
+    }
+    if ($botType === 'shop') {
+        return (int) setting_get('shop_monthly_price_toman', '550000');
     }
     return (int) setting_get('monthly_price_toman', '550000');
 }
@@ -142,12 +145,19 @@ if (!$isAdmin) {
 
 function render_home_inline(array $user, bool $isAdmin): array
 {
-    $monthly = (int) setting_get('monthly_price_toman', '550000');
-    $msg = "⚡️ <b>به ربات‌ساز اختصاصی KashiBot خوش آمدید!</b>\n"
+    $vpnMonthly  = (int) setting_get('monthly_price_toman', '550000');
+    $shopMonthly = (int) setting_get('shop_monthly_price_toman', '550000');
+    $usdLine     = format_live_usd_line();
+
+    $msg = "⚡️ <b>به ربات‌ساز اختصاصی KashiBuilder خوش آمدید!</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n\n"
-        . "<blockquote>🚀 ربات فروش VPN اختصاصی خودتان را با تمام امکانات KashiBot (تایید خودکار پیامک بانک، مینی‌اپ شیشه‌ای، ایمپورت بکاپ میرزا و بکاپ خودکار) در چند ثانیه بسازید.</blockquote>\n\n"
+        . "<blockquote>🚀 در چند ثانیه ربات اختصاصی خود را بسازید:\n"
+        . "🛡 <b>ربات فروش VPN (KashiBot)</b>\n"
+        . "🛒 <b>ربات فروشگاه دیجیتالی (اکانت ایمیل/پسورد/2FA + دکمه‌های دلخواه)</b></blockquote>\n\n"
         . "💳 موجودی کیف پول: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
-        . "📅 میزبانی ماهانه هر ربات: <code>" . fmt_toman($monthly) . "</code>\n\n"
+        . "🛡 میزبانی ماهانه VPN: <code>" . fmt_toman($vpnMonthly) . "</code>\n"
+        . "🛒 میزبانی ماهانه فروشگاه: <code>" . fmt_toman($shopMonthly) . "</code>\n"
+        . $usdLine . "\n\n"
         . "از دکمه‌های زیر انتخاب کنید 👇";
 
     $rows = [
@@ -163,6 +173,7 @@ function render_home_inline(array $user, bool $isAdmin): array
             ['text' => '📊 تراکنش‌ها', 'callback_data' => 'tx_history'],
         ],
         [
+            ['text' => '🔄 بروزرسانی نرخ لحظه‌ای دلار', 'callback_data' => 'refresh_usd', 'style' => 'primary'],
             ['text' => '🛟 راهنما و پشتیبانی', 'callback_data' => 'help_support'],
         ],
     ];
@@ -179,7 +190,9 @@ function render_admin_panel(?string $notice = null): array
     $expiredBots   = (int) db()->query("SELECT COUNT(*) FROM child_bots WHERE status IN ('expired', 'suspended')")->fetchColumn();
     $totalCharged  = (int) db()->query("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type IN ('charge_sms', 'charge_manual')")->fetchColumn();
     $totalVerified = (int) db()->query("SELECT COALESCE(SUM(quota_used_total), 0) FROM child_bots")->fetchColumn();
-    $monthly       = (int) setting_get('monthly_price_toman', '550000');
+    $vpnMonthly    = (int) setting_get('monthly_price_toman', '550000');
+    $shopMonthly   = (int) setting_get('shop_monthly_price_toman', '550000');
+    $usdLine       = format_live_usd_line();
 
     $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
     $txt = $prefix
@@ -189,7 +202,9 @@ function render_admin_panel(?string $notice = null): array
         . "🟢 ربات‌های فعال: <b>{$activeBots}</b> | 🔴 منقضی/متوقف: <b>{$expiredBots}</b>\n"
         . "💵 کل واریزی شارژ کیف پول: <code>" . fmt_toman($totalCharged) . "</code>\n"
         . "⚡ کل حجم تایید خودکار ربات‌ها: <code>" . fmt_toman($totalVerified) . "</code>\n"
-        . "📅 تعرفه ماهانه فعلی: <code>" . fmt_toman($monthly) . "</code>";
+        . "🛡 تعرفه ماهانه VPN: <code>" . fmt_toman($vpnMonthly) . "</code>\n"
+        . "🛒 تعرفه ماهانه فروشگاه: <code>" . fmt_toman($shopMonthly) . "</code>\n"
+        . $usdLine;
 
     $kb = [
         'inline_keyboard' => [
@@ -210,18 +225,19 @@ function render_admin_panel(?string $notice = null): array
                 ['text' => '🚫 بن / آنبن کردن کاربر', 'callback_data' => 'adm_ban_toggle', 'style' => 'danger'],
             ],
             [
-                ['text' => '💰 تغییر تعرفه ماهانه کل', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
+                ['text' => '🛡 تغییر تعرفه ماهانه VPN', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
+                ['text' => '🛒 تغییر تعرفه ماهانه فروشگاه', 'callback_data' => 'adm_set_shop_price', 'style' => 'success'],
+            ],
+            [
                 ['text' => '💵 افزایش/کاهش موجودی کاربر', 'callback_data' => 'adm_adj_wallet', 'style' => 'success'],
-            ],
-            [
                 ['text' => '🎁 افزایش/کاهش سقف ربات', 'callback_data' => 'adm_adj_quota', 'style' => 'success'],
+            ],
+            [
                 ['text' => '📦 مدیریت بسته‌های تعرفه', 'callback_data' => 'adm_manage_pkgs', 'style' => 'primary'],
-            ],
-            [
                 ['text' => '💳 تنظیم شماره کارت', 'callback_data' => 'adm_set_card', 'style' => 'success'],
-                ['text' => '📲 لینک وب‌هوک SMS من', 'callback_data' => 'adm_sms_link', 'style' => 'primary'],
             ],
             [
+                ['text' => '📲 لینک وب‌هوک SMS من', 'callback_data' => 'adm_sms_link', 'style' => 'primary'],
                 ['text' => '🔄 آپدیت هسته همه ربات‌ها', 'callback_data' => 'adm_sync_all', 'style' => 'primary'],
             ],
             [
@@ -363,7 +379,7 @@ function render_bot_detail(array $bot): array
     $autoRenew = (int) $bot['auto_renew'] === 1 ? '✅ روشن' : '❌ خاموش';
     $autoBk    = (int) $bot['auto_backup_enabled'] === 1 ? "✅ هر {$bot['auto_backup_hours']} ساعت" : '❌ خاموش';
     $lastBk    = $bot['last_backup_at'] ? date('Y-m-d H:i', strtotime((string) $bot['last_backup_at'])) : 'هنوز گرفته نشده';
-    $monthly   = get_bot_monthly_price((int) $bot['id']);
+    $monthly   = get_bot_monthly_price((int) $bot['id'], (string) ($bot['bot_type'] ?? 'vpn'));
 
     $text = "🤖 <b>مدیریت ربات @{$bot['bot_username']}</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
@@ -628,6 +644,13 @@ if ($callbackQuery) {
         exit('OK');
     }
 
+    if ($cbData === 'refresh_usd') {
+        get_live_usd_toman(true);
+        $home = render_home_inline($user, $isAdmin);
+        tg_edit($chatId, $msgId, $home['text'], $home['kb']);
+        exit('OK');
+    }
+
     if ($cbData === 'tx_history') {
         $stmt = db()->prepare("SELECT * FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 10");
         $stmt->execute([$fromId]);
@@ -768,18 +791,48 @@ if ($callbackQuery) {
     }
 
     if ($cbData === 'start_create_bot') {
-        $monthly = (int) setting_get('monthly_price_toman', '550000');
+        $vpnPrice  = (int) setting_get('monthly_price_toman', '550000');
+        $shopPrice = (int) setting_get('shop_monthly_price_toman', '550000');
+        $txt = "🤖 <b>انتخاب نوع ربات برای ساخت</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "🛡 <b>۱) ربات فروش VPN (KashiBot):</b>\n"
+            . "   • اتصال به پنل‌های مرزبان، ثنایی، هیدیفای و...\n"
+            . "   • تایید خودکار پیامک بانک + مینی‌اپ + ایمپورت بکاپ میرزا\n"
+            . "   • هزینه ماهانه: <code>" . fmt_toman($vpnPrice) . "</code>\n\n"
+            . "🛒 <b>۲) ربات فروشگاه دیجیتالی (KashiShop):</b>\n"
+            . "   • فروش اکانت (ایمیل / پسورد / 2FA)، لایسنس و گیفت‌کارت با تحویل آنی از انبار\n"
+            . "   • استودیو ساخت دکمه‌های دلخواه + نرخ لحظه‌ای دلار + تایید خودکار پیامک بانک\n"
+            . "   • هزینه ماهانه: <code>" . fmt_toman($shopPrice) . "</code>\n\n"
+            . "کدام نوع ربات را می‌خواهید بسازید؟ 👇";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🛡 ساخت ربات فروش VPN (' . fmt_toman($vpnPrice) . ')', 'callback_data' => 'create_type_vpn', 'style' => 'primary']],
+                [['text' => '🛒 ساخت ربات فروشگاه دیجیتالی (' . fmt_toman($shopPrice) . ')', 'callback_data' => 'create_type_shop', 'style' => 'success']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    if ($cbData === 'create_type_vpn' || $cbData === 'create_type_shop') {
+        $bType   = ($cbData === 'create_type_shop') ? 'shop' : 'vpn';
+        $bLabel  = ($bType === 'shop') ? '🛒 ربات فروشگاه دیجیتالی (KashiShop)' : '🛡 ربات فروش VPN (KashiBot)';
+        $monthly = ($bType === 'shop')
+            ? (int) setting_get('shop_monthly_price_toman', '550000')
+            : (int) setting_get('monthly_price_toman', '550000');
+
         if ((int) $user['balance'] < $monthly) {
             $deficit = $monthly - (int) $user['balance'];
             tg_edit(
                 $chatId,
                 $msgId,
-                "⚠️ <b>موجودی کیف پول برای ساخت ربات جدید کافی نیست!</b>\n"
+                "⚠️ <b>موجودی کیف پول برای ساخت {$bLabel} کافی نیست!</b>\n"
                 . "━━━━━━━━━━━━━━━━━━━━\n"
                 . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code>\n"
                 . "💳 موجودی فعلی شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n"
                 . "📉 مبلغ مورد نیاز: <code>" . fmt_toman($deficit) . "</code>\n\n"
-                . "روی دکمه زیر بزنید تا فاکتور پرداخت خودکار صادر شود و بلافاصله بعد از واریز به بخش ساخت ربات هدایت شوید 👇",
+                . "روی دکمه زیر بزنید تا فاکتور پرداخت خودکار صادر شود 👇",
                 [
                     'inline_keyboard' => [
                         [['text' => '💳 پرداخت فوری (' . fmt_toman($deficit) . ') و ساخت ربات', 'callback_data' => 'pay_intent_create', 'style' => 'success']],
@@ -789,15 +842,15 @@ if ($callbackQuery) {
             );
             exit('OK');
         }
-        user_set_step($fromId, 'await_new_bot_token');
+        user_set_step($fromId, 'await_new_bot_token', ['bot_type' => $bType]);
         tg_edit(
             $chatId,
             $msgId,
-            "🤖 <b>ساخت ربات اختصاصی جدید</b>\n"
+            "🤖 <b>ساخت {$bLabel}</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
             . "1️⃣ وارد ربات @BotFather شوید و با دستور <code>/newbot</code> یک ربات جدید بسازید.\n"
             . "2️⃣ <b>توکن (API Token)</b> دریافتی را همینجا ارسال کنید.\n\n"
-            . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code> (از کیف پول کسر می‌شود)",
+            . "💰 هزینه راه‌اندازی (اشتراک ۱ ماهه): <code>" . fmt_toman($monthly) . "</code> (فقط پس از نصب موفق از کیف پول کسر می‌شود)",
             ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'back_home', 'style' => 'danger']]]]
         );
         exit('OK');
@@ -1210,8 +1263,13 @@ if ($callbackQuery) {
                 (string) $bot['db_pass'],
                 [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
             );
-            $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', 'sms_webhook_secret', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
-                ->execute([$newSecret]);
+            if (($bot['bot_type'] ?? 'vpn') === 'shop') {
+                $childPdo->prepare("INSERT INTO settings (k, v) VALUES ('sms_webhook_secret', ?) ON DUPLICATE KEY UPDATE v = VALUES(v)")
+                    ->execute([$newSecret]);
+            } else {
+                $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', 'sms_webhook_secret', ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
+                    ->execute([$newSecret]);
+            }
         } catch (Throwable $e) {
             error_log('Regen child sms_secret DB error: ' . $e->getMessage());
         }
@@ -2067,7 +2125,18 @@ if ($callbackQuery) {
             tg_edit(
                 $chatId,
                 $msgId,
-                '💰 مبلغ جدید اشتراک ماهانه ربات را به تومان ارسال کنید (فعلی: ' . fmt_toman((int) setting_get('monthly_price_toman', '550000')) . '):',
+                '🛡 مبلغ جدید اشتراک ماهانه <b>ربات VPN</b> را به تومان ارسال کنید (فعلی: ' . fmt_toman((int) setting_get('monthly_price_toman', '550000')) . '):',
+                ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_set_shop_price') {
+            user_set_step($fromId, 'adm_await_shop_price');
+            tg_edit(
+                $chatId,
+                $msgId,
+                '🛒 مبلغ جدید اشتراک ماهانه <b>ربات فروشگاه دیجیتالی</b> را به تومان ارسال کنید (فعلی: ' . fmt_toman((int) setting_get('shop_monthly_price_toman', '550000')) . '):',
                 ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home']]]]
             );
             exit('OK');
@@ -2249,9 +2318,11 @@ if ($step === 'await_receipt_photo') {
 }
 
 if ($step === 'await_new_bot_token') {
+    $botType = (string) ($stepData['bot_type'] ?? 'vpn');
+    $typeLbl = ($botType === 'shop') ? '🛒 ربات فروشگاه دیجیتالی (KashiShop)' : '🛡 ربات فروش VPN (KashiBot)';
     user_set_step($fromId, 'none');
-    tg_send($chatId, '⏳ در حال بررسی توکن، ساخت دیتابیس اختصاصی و نصب KashiBot... لطفاً چند ثانیه صبر کنید.');
-    $res = provision_child_bot($fromId, $text);
+    tg_send($chatId, "⏳ در حال بررسی توکن، ساخت دیتابیس اختصاصی و نصب {$typeLbl}... لطفاً چند ثانیه صبر کنید.");
+    $res = provision_child_bot($fromId, $text, $botType);
     if (!$res['ok']) {
         $kb = !empty($res['no_fund']) ? ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]] : null;
         tg_send($chatId, '❌ ' . h((string) $res['error']), $kb);
@@ -2655,7 +2726,21 @@ if ($isAdmin) {
             $notice = '❌ مبلغ نامعتبر است.';
         } else {
             setting_set('monthly_price_toman', (string) $val);
-            $notice = '✅ هزینه ماهانه ربات به <code>' . fmt_toman($val) . '</code> تغییر یافت.';
+            $notice = '✅ هزینه ماهانه ربات VPN به <code>' . fmt_toman($val) . '</code> تغییر یافت.';
+        }
+        $panel = render_admin_panel($notice);
+        tg_send($chatId, $panel['text'], $panel['kb']);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_shop_price') {
+        $val = parse_int_input($text);
+        user_set_step($fromId, 'none');
+        if ($val < 1000) {
+            $notice = '❌ مبلغ نامعتبر است.';
+        } else {
+            setting_set('shop_monthly_price_toman', (string) $val);
+            $notice = '✅ هزینه ماهانه ربات فروشگاه دیجیتالی به <code>' . fmt_toman($val) . '</code> تغییر یافت.';
         }
         $panel = render_admin_panel($notice);
         tg_send($chatId, $panel['text'], $panel['kb']);

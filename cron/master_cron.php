@@ -46,13 +46,16 @@ try {
     }
 
     // 2. Monthly Subscription Lifecycle (Warnings, Auto-Renew, Suspend)
-    $defaultMonthly = (int) setting_get('monthly_price_toman', '550000');
+    $defaultVpnMonthly  = (int) setting_get('monthly_price_toman', '550000');
+    $defaultShopMonthly = (int) setting_get('shop_monthly_price_toman', '550000');
     $bots = db()->query("SELECT * FROM child_bots WHERE status = 'active'")->fetchAll();
 
     foreach ($bots as $bot) {
         $botId        = (int) $bot['id'];
+        $botType      = (string) ($bot['bot_type'] ?? 'vpn');
+        $typeDefault  = ($botType === 'shop') ? $defaultShopMonthly : $defaultVpnMonthly;
         $customPrice  = trim(setting_get("bot_price_{$botId}", ''));
-        $monthlyPrice = ($customPrice !== '' && ctype_digit($customPrice)) ? (int) $customPrice : $defaultMonthly;
+        $monthlyPrice = ($customPrice !== '' && ctype_digit($customPrice)) ? (int) $customPrice : $typeDefault;
         $ownerId = (int) $bot['owner_id'];
         $expTs   = strtotime((string) $bot['expires_at']);
         $remSec  = $expTs - time();

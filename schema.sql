@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS `quota_packages` (
 CREATE TABLE IF NOT EXISTS `child_bots` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `owner_id` BIGINT NOT NULL,
+    `bot_type` ENUM('vpn', 'shop') NOT NULL DEFAULT 'vpn',
     `bot_tg_id` BIGINT NOT NULL,
     `bot_username` VARCHAR(128) NOT NULL,
     `bot_name` VARCHAR(255) NULL,
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS `quota_logs` (
 -- Default Settings
 INSERT IGNORE INTO `settings` (`k`, `v`) VALUES
     ('monthly_price_toman', '550000'),
+    ('shop_monthly_price_toman', '550000'),
     ('free_trial_quota_toman', '0'),
     ('low_quota_warn_toman', '200000'),
     ('card_number', ''),

@@ -1,0 +1,4 @@
+Options -Indexes
+<FilesMatch "^(config\.php|builder_bridge\.php|schema\.sql|table\.php|lib\.php|error_log)$">
+    Require all denied
+</FilesMatch>

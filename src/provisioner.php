@@ -130,6 +130,12 @@ PHP;
     if (!is_dir($botDir . '/api')) {
         mkdir($botDir . '/api', 0755, true);
     }
+    $botType = (string) ($bot['bot_type'] ?? 'vpn');
+    if ($botType === 'shop') {
+        copy(BUILDER_ROOT . '/template_shop/api/sms_webhook.php', $botDir . '/api/sms_webhook.php');
+        return;
+    }
+
     copy(BUILDER_ROOT . '/src/sms_webhook_child.php', $botDir . '/api/sms_webhook.php');
 
     // Preserve full /bots/{slug} path inside child bot's customization.php SMS view
@@ -153,15 +159,17 @@ PHP;
     }
 }
 
-function provision_child_bot(int $ownerId, string $botToken): array
+function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn'): array
 {
+    $botType  = ($botType === 'shop') ? 'shop' : 'vpn';
     $botToken = trim($botToken);
     if (!is_valid_bot_token_format($botToken)) {
         return ['ok' => false, 'error' => 'فرمت توکن ربات معتبر نیست.'];
     }
 
-    if (!is_dir(TEMPLATE_DIR) || !is_file(TEMPLATE_DIR . '/index.php')) {
-        return ['ok' => false, 'error' => 'قالب khashi-bot روی سرور یافت نشد. با ادمین کل تماس بگیرید.'];
+    $tplDir = ($botType === 'shop') ? (BUILDER_ROOT . '/template_shop') : TEMPLATE_DIR;
+    if (!is_dir($tplDir) || !is_file($tplDir . '/index.php')) {
+        return ['ok' => false, 'error' => 'قالب ربات روی سرور یافت نشد. با ادمین کل تماس بگیرید.'];
     }
 
     // 1. Validate token via Telegram getMe
@@ -195,7 +203,9 @@ function provision_child_bot(int $ownerId, string $botToken): array
         return ['ok' => false, 'error' => "حداکثر تعداد ربات مجاز برای هر کاربر ({$maxBots} ربات) تکمیل شده است."];
     }
 
-    $monthlyPrice = (int) setting_get('monthly_price_toman', '550000');
+    $monthlyPrice = ($botType === 'shop')
+        ? (int) setting_get('shop_monthly_price_toman', '550000')
+        : (int) setting_get('monthly_price_toman', '550000');
     $freeQuota    = max(0, (int) setting_get('free_trial_quota_toman', '0'));
 
     // 2. Pre-check wallet balance BEFORE provisioning (actual debit happens AFTER successful install)
@@ -234,33 +244,34 @@ function provision_child_bot(int $ownerId, string $botToken): array
         if ($existing && $existing['status'] === 'deleted') {
             $upd = db()->prepare(
                 "UPDATE child_bots
-                 SET owner_id = ?, bot_username = ?, bot_name = ?, bot_token = ?,
+                 SET owner_id = ?, bot_type = ?, bot_username = ?, bot_name = ?, bot_token = ?,
                      slug = ?, db_name = ?, db_user = ?, db_pass = ?, sms_secret = ?,
                      status = 'active', expires_at = ?, auto_renew = 1, expiry_notified_stage = 0,
                      quota_remaining = ?, auto_backup_enabled = 1
                  WHERE id = ?"
             );
-            $upd->execute([$ownerId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota, (int) $existing['id']]);
+            $upd->execute([$ownerId, $botType, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota, (int) $existing['id']]);
             $childBotId = (int) $existing['id'];
         } else {
             $ins = db()->prepare(
                 "INSERT INTO child_bots
-                 (owner_id, bot_tg_id, bot_username, bot_name, bot_token, slug, db_name, db_user, db_pass, sms_secret, status, expires_at, quota_remaining)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)"
+                 (owner_id, bot_type, bot_tg_id, bot_username, bot_name, bot_token, slug, db_name, db_user, db_pass, sms_secret, status, expires_at, quota_remaining)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)"
             );
-            $ins->execute([$ownerId, $botTgId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota]);
+            $ins->execute([$ownerId, $botType, $botTgId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota]);
             $childBotId = (int) db()->lastInsertId();
         }
 
-        // 5. Copy KashiBot template & write config + bridge + quota webhook
+        // 5. Copy template & write config + bridge + quota webhook
         if (is_dir($botDir)) {
             rrmdir_safe($botDir);
         }
-        rcopy_template(TEMPLATE_DIR, $botDir);
+        rcopy_template($tplDir, $botDir);
 
         $botData = [
             'id'           => $childBotId,
             'owner_id'     => $ownerId,
+            'bot_type'     => $botType,
             'bot_username' => $botUsername,
             'bot_token'    => $botToken,
             'slug'         => $slug,
@@ -280,13 +291,19 @@ function provision_child_bot(int $ownerId, string $botToken): array
         $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
         exec($cmd, $tableOut, $tableCode);
 
-        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB (KashiBot v2 config table)
+        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB
         $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         ]);
-        $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
-        $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
-        $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+        if ($botType === 'shop') {
+            $cfgStmt = $childPdo->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
+            $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
+            $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+        } else {
+            $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
+            $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
+            $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+        }
 
         // 8. Deduct monthly fee from wallet ONLY AFTER bot is completely built & installed
         $balanceAfter = (int) (user_get($ownerId)['balance'] ?? 0);
@@ -413,11 +430,13 @@ function delete_child_bot(array $bot): void
 
 function sync_template_to_child_bot(array $bot): array
 {
-    $botDir = BOTS_DIR . '/' . $bot['slug'];
-    if (!is_dir($botDir) || !is_dir(TEMPLATE_DIR)) {
+    $botDir  = BOTS_DIR . '/' . $bot['slug'];
+    $botType = (string) ($bot['bot_type'] ?? 'vpn');
+    $tplDir  = ($botType === 'shop') ? (BUILDER_ROOT . '/template_shop') : TEMPLATE_DIR;
+    if (!is_dir($botDir) || !is_dir($tplDir)) {
         return ['ok' => false, 'error' => 'پوشه ربات یا قالب یافت نشد.'];
     }
-    rcopy_template(TEMPLATE_DIR, $botDir);
+    rcopy_template($tplDir, $botDir);
     $bot['db_host'] = DB_HOST;
     write_child_config_files($bot);
     if ($bot['status'] === 'active') {
