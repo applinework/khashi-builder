@@ -67,9 +67,34 @@ function generate_unique_amount(int $baseAmount): int
     return $baseAmount + random_int(1001, 2999);
 }
 
+function kb_http_get_json(string $url, int $timeout = 4): ?array
+{
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 2,
+        CURLOPT_HTTPHEADER     => [
+            'Accept: application/json',
+            'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+        ],
+    ]);
+    $raw = @curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if (!is_string($raw) || $raw === '' || $code >= 400) {
+        return null;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
 /**
  * Fetches live USD/USDT rate in Toman (cached for 3 minutes so bot responses stay instant).
- * Uses Nobitex public market API with graceful fallback to last cached value.
+ * Uses a multi-source waterfall (TGJU -> Wallex -> Nobitex -> Tetherland -> Ramzinex)
+ * so it works reliably from both Iranian and European/Contabo VPS servers.
  */
 function get_live_usd_toman(bool $forceRefresh = false): array
 {
@@ -80,46 +105,57 @@ function get_live_usd_toman(bool $forceRefresh = false): array
         return $cached;
     }
 
-    $toman = 0;
-    $source = 'Nobitex';
+    $toman  = 0;
+    $source = '';
 
-    // Primary: Nobitex USDT/RLS public API
-    $ch = curl_init('https://api.nobitex.ir/market/stats?srcCurrency=usdt&dstCurrency=rls');
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 4,
-        CURLOPT_CONNECTTIMEOUT => 2,
-        CURLOPT_USERAGENT      => 'KhashiBuilder/2.0',
-    ]);
-    $raw = @curl_exec($ch);
-    curl_close($ch);
-
-    if (is_string($raw) && $raw !== '') {
-        $json = json_decode($raw, true);
-        $latestRial = (float) ($json['stats']['usdt-rls']['latest'] ?? 0);
-        if ($latestRial > 100000) {
-            $toman = (int) round($latestRial / 10);
+    // 1. TGJU live dollar feed (works reliably from EU/US servers)
+    if ($toman <= 0) {
+        $j = kb_http_get_json('https://call1.tgju.org/ajax.json');
+        $rawP = (string) ($j['current']['price_dollar_rl']['p'] ?? '');
+        $rial = (int) preg_replace('/[^0-9]/', '', $rawP);
+        if ($rial > 100000) {
+            $toman  = (int) round($rial / 10);
+            $source = 'TGJU';
         }
     }
 
-    // Fallback: Tetherland public API
+    // 2. Wallex USDT/TMN public API
     if ($toman <= 0) {
-        $ch2 = curl_init('https://api.tetherland.com/currencies');
-        curl_setopt_array($ch2, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 4,
-            CURLOPT_CONNECTTIMEOUT => 2,
-            CURLOPT_USERAGENT      => 'KhashiBuilder/2.0',
-        ]);
-        $raw2 = @curl_exec($ch2);
-        curl_close($ch2);
-        if (is_string($raw2) && $raw2 !== '') {
-            $j2 = json_decode($raw2, true);
-            $val = (float) ($j2['data']['currencies']['USDT']['price'] ?? 0);
-            if ($val > 10000) {
-                $toman = (int) round($val);
-                $source = 'Tetherland';
-            }
+        $j = kb_http_get_json('https://api.wallex.ir/v1/markets');
+        $val = (float) ($j['result']['symbols']['USDTTMN']['stats']['lastPrice'] ?? 0);
+        if ($val > 10000) {
+            $toman  = (int) round($val);
+            $source = 'Wallex';
+        }
+    }
+
+    // 3. Nobitex USDT/RLS public API
+    if ($toman <= 0) {
+        $j = kb_http_get_json('https://api.nobitex.ir/market/stats?srcCurrency=usdt&dstCurrency=rls');
+        $latestRial = (float) ($j['stats']['usdt-rls']['latest'] ?? 0);
+        if ($latestRial > 100000) {
+            $toman  = (int) round($latestRial / 10);
+            $source = 'Nobitex';
+        }
+    }
+
+    // 4. Tetherland public API
+    if ($toman <= 0) {
+        $j = kb_http_get_json('https://api.tetherland.com/currencies');
+        $val = (float) ($j['data']['currencies']['USDT']['price'] ?? 0);
+        if ($val > 10000) {
+            $toman  = (int) round($val);
+            $source = 'Tetherland';
+        }
+    }
+
+    // 5. Ramzinex USDT/IRR public API
+    if ($toman <= 0) {
+        $j = kb_http_get_json('https://publicapi.ramzinex.com/exchange/api/v1.0/exchange/pairs/11');
+        $rial = (float) ($j['data']['buy'] ?? 0);
+        if ($rial > 100000) {
+            $toman  = (int) round($rial / 10);
+            $source = 'Ramzinex';
         }
     }
 

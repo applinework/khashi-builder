@@ -75,6 +75,29 @@ function s_set_step(int $uid, string $step, ?array $data = null): void
     sdb()->prepare('UPDATE users SET step = ?, step_data = ? WHERE id = ?')->execute([$step, $json, $uid]);
 }
 
+function s_http_json(string $url): ?array
+{
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_TIMEOUT        => 4,
+        CURLOPT_CONNECTTIMEOUT => 2,
+        CURLOPT_HTTPHEADER     => [
+            'Accept: application/json',
+            'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+        ],
+    ]);
+    $raw  = @curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if (!is_string($raw) || $raw === '' || $code >= 400) {
+        return null;
+    }
+    $d = json_decode($raw, true);
+    return is_array($d) ? $d : null;
+}
+
 function s_live_usd(): array
 {
     $cacheFile = __DIR__ . '/storage/usd_cache.json';
@@ -84,28 +107,32 @@ function s_live_usd(): array
     }
 
     $toman = 0;
-    $ch = curl_init('https://api.nobitex.ir/market/stats?srcCurrency=usdt&dstCurrency=rls');
-    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 4, CURLOPT_CONNECTTIMEOUT => 2]);
-    $raw = @curl_exec($ch);
-    curl_close($ch);
-    if (is_string($raw) && $raw !== '') {
-        $j = json_decode($raw, true);
+    if ($toman <= 0) {
+        $j = s_http_json('https://call1.tgju.org/ajax.json');
+        $rial = (int) preg_replace('/[^0-9]/', '', (string) ($j['current']['price_dollar_rl']['p'] ?? ''));
+        if ($rial > 100000) {
+            $toman = (int) round($rial / 10);
+        }
+    }
+    if ($toman <= 0) {
+        $j = s_http_json('https://api.wallex.ir/v1/markets');
+        $v = (float) ($j['result']['symbols']['USDTTMN']['stats']['lastPrice'] ?? 0);
+        if ($v > 10000) {
+            $toman = (int) round($v);
+        }
+    }
+    if ($toman <= 0) {
+        $j = s_http_json('https://api.nobitex.ir/market/stats?srcCurrency=usdt&dstCurrency=rls');
         $r = (float) ($j['stats']['usdt-rls']['latest'] ?? 0);
         if ($r > 100000) {
             $toman = (int) round($r / 10);
         }
     }
     if ($toman <= 0) {
-        $ch2 = curl_init('https://api.tetherland.com/currencies');
-        curl_setopt_array($ch2, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 4, CURLOPT_CONNECTTIMEOUT => 2]);
-        $raw2 = @curl_exec($ch2);
-        curl_close($ch2);
-        if (is_string($raw2) && $raw2 !== '') {
-            $j2 = json_decode($raw2, true);
-            $v = (float) ($j2['data']['currencies']['USDT']['price'] ?? 0);
-            if ($v > 10000) {
-                $toman = (int) round($v);
-            }
+        $j = s_http_json('https://api.tetherland.com/currencies');
+        $v = (float) ($j['data']['currencies']['USDT']['price'] ?? 0);
+        if ($v > 10000) {
+            $toman = (int) round($v);
         }
     }
     if ($toman > 0) {
