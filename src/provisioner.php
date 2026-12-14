@@ -157,6 +157,21 @@ PHP;
             file_put_contents($customFile, $patched);
         }
     }
+
+    // White-label child bot welcome text with the customer's own bot name (editable later in Studio)
+    $botDisplayName = trim((string) ($bot['bot_name'] ?? ''));
+    if ($botDisplayName === '') {
+        $botDisplayName = (string) ($bot['bot_username'] ?? 'ربات شما');
+    }
+    $faLangFile = $botDir . '/lang/fa.php';
+    if (is_file($faLangFile) && $botDisplayName !== '') {
+        $safeName = str_replace(["'", '"', '\\', '$'], '', $botDisplayName);
+        $faCode   = (string) file_get_contents($faLangFile);
+        $faNew    = str_replace('به خشی بوت خوش آمدید', "به {$safeName} خوش آمدید", $faCode);
+        if ($faNew !== $faCode) {
+            file_put_contents($faLangFile, $faNew);
+        }
+    }
 }
 
 function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn'): array
@@ -272,6 +287,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             'id'           => $childBotId,
             'owner_id'     => $ownerId,
             'bot_type'     => $botType,
+            'bot_name'     => $botName,
             'bot_username' => $botUsername,
             'bot_token'    => $botToken,
             'slug'         => $slug,
@@ -291,7 +307,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
         $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
         exec($cmd, $tableOut, $tableCode);
 
-        // 7. Configure initial SMS webhook secret & enable SMS auto-verify inside child DB
+        // 7. Configure initial SMS webhook secret, auto-verify & white-label brand name inside child DB
         $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         ]);
@@ -299,10 +315,12 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             $cfgStmt = $childPdo->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
             $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
             $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+            $cfgStmt->execute(['shop_name', $botName]);
         } else {
             $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
             $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
             $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+            $cfgStmt->execute(['miniapp_title', $botName]);
         }
 
         // 8. Deduct monthly fee from wallet ONLY AFTER bot is completely built & installed
