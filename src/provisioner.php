@@ -167,7 +167,7 @@ PHP;
     if (is_file($faLangFile) && $botDisplayName !== '') {
         $safeName = str_replace(["'", '"', '\\', '$'], '', $botDisplayName);
         $faCode   = (string) file_get_contents($faLangFile);
-        $faNew    = str_replace('به خشی بوت خوش آمدید', "به {$safeName} خوش آمدید", $faCode);
+        $faNew    = str_replace(['به <b>خشی بوت</b> خوش آمدید', 'به خشی بوت خوش آمدید', 'خشی بوت'], ["به <b>{$safeName}</b> خوش آمدید", "به {$safeName} خوش آمدید", $safeName], $faCode);
         if ($faNew !== $faCode) {
             file_put_contents($faLangFile, $faNew);
         }
