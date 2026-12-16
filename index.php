@@ -210,20 +210,20 @@ function render_admin_panel(?string $notice = null): array
     $kb = [
         'inline_keyboard' => [
             [
-                ['text' => '👥 مدیریت ادمین‌ها و ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
-                ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
+                ['text' => '👤 مدیریت همه کاربران عضو', 'callback_data' => 'adm_users_page_0', 'style' => 'primary'],
+                ['text' => '🤖 مدیریت ربات‌های مشتریان', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
             ],
             [
+                ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
                 ['text' => '✨ ارسال پست پریمیوم به کانال', 'callback_data' => 'adm_channel_post', 'style' => 'success'],
+            ],
+            [
                 ['text' => '🔒 تنظیم عضویت اجباری', 'callback_data' => 'adm_force_join', 'style' => 'primary'],
+                ['text' => '✉️ ارسال پیام به کاربر', 'callback_data' => 'adm_dm_user', 'style' => 'primary'],
             ],
             [
                 ['text' => '📢 پیام همگانی به ادمین‌ها', 'callback_data' => 'adm_bc_owners', 'style' => 'primary'],
                 ['text' => '📣 پیام همگانی به همه کاربران', 'callback_data' => 'adm_bc_all', 'style' => 'primary'],
-            ],
-            [
-                ['text' => '✉️ ارسال پیام به کاربر', 'callback_data' => 'adm_dm_user', 'style' => 'primary'],
-                ['text' => '🚫 بن / آنبن کردن کاربر', 'callback_data' => 'adm_ban_toggle', 'style' => 'danger'],
             ],
             [
                 ['text' => '🛡 تغییر تعرفه ماهانه VPN', 'callback_data' => 'adm_set_price', 'style' => 'primary'],
@@ -242,6 +242,7 @@ function render_admin_panel(?string $notice = null): array
                 ['text' => '🔄 آپدیت هسته همه ربات‌ها', 'callback_data' => 'adm_sync_all', 'style' => 'primary'],
             ],
             [
+                ['text' => '🚫 بن / آنبن سریع با آیدی', 'callback_data' => 'adm_ban_toggle', 'style' => 'danger'],
                 ['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary'],
             ],
         ],
@@ -298,6 +299,10 @@ function render_admin_bot_control(array $bot, ?string $notice = null): array
                 ['text' => $isBan ? '✅ آنبن کردن مالک' : '🚫 بن کردن مالک', 'callback_data' => "adm_bot_ban_{$bId}", 'style' => $isBan ? 'success' : 'danger'],
             ],
             [
+                ['text' => '👤 پرونده کامل مالک', 'callback_data' => "adm_user_manage_{$bot['owner_id']}", 'style' => 'primary'],
+                ['text' => '🗑 حذف کامل این ربات', 'callback_data' => "adm_bot_del_ask_{$bId}", 'style' => 'danger'],
+            ],
+            [
                 ['text' => '🔙 لیست ربات‌ها', 'callback_data' => 'adm_admins_list', 'style' => 'primary'],
                 ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
             ],
@@ -352,6 +357,136 @@ function render_dm_users_page(int $page = 0): array
     $txt = "✉️ <b>ارسال پیام به کاربر</b> (کل کاربران: <b>{$total}</b>)\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "روی کاربر مورد نظر بزنید تا مستقیم برایش پیام ارسال کنید 👇";
+    return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
+}
+
+function render_admin_users_page(int $page = 0, ?string $notice = null): array
+{
+    $perPage = 10;
+    $page    = max(0, $page);
+    $offset  = $page * $perPage;
+    $total   = (int) db()->query('SELECT COUNT(*) FROM users')->fetchColumn();
+    $banned  = (int) db()->query('SELECT COUNT(*) FROM users WHERE is_banned = 1')->fetchColumn();
+    $pages   = max(1, (int) ceil($total / $perPage));
+
+    $stmt = db()->prepare(
+        "SELECT u.id, u.username, u.first_name, u.balance, u.is_banned,
+                (SELECT COUNT(*) FROM child_bots cb WHERE cb.owner_id = u.id AND cb.status != 'deleted') AS bot_count
+         FROM users u
+         ORDER BY u.created_at DESC
+         LIMIT ? OFFSET ?"
+    );
+    $stmt->bindValue(1, $perPage, PDO::PARAM_INT);
+    $stmt->bindValue(2, $offset, PDO::PARAM_INT);
+    $stmt->execute();
+    $users = $stmt->fetchAll();
+
+    $rows = [];
+    foreach ($users as $u) {
+        $isBan   = (int) $u['is_banned'] === 1;
+        $bCount  = (int) $u['bot_count'];
+        $icon    = $isBan ? '🚫 ' : ($bCount > 0 ? '👑 ' : '👤 ');
+        $name    = !empty($u['username'])
+            ? '@' . $u['username']
+            : (trim((string) ($u['first_name'] ?? '')) !== '' ? trim((string) $u['first_name']) : 'کاربر');
+        $botTag  = $bCount > 0 ? " • 🤖{$bCount}" : '';
+        $rows[] = [[
+            'text'          => "{$icon}{$name}{$botTag} • {$u['id']}",
+            'callback_data' => 'adm_user_manage_' . $u['id'],
+            'style'         => $isBan ? 'danger' : ($bCount > 0 ? 'success' : 'primary'),
+        ]];
+    }
+
+    $nav = [];
+    if ($page > 0) {
+        $nav[] = ['text' => '➡️ صفحه قبل', 'callback_data' => 'adm_users_page_' . ($page - 1), 'style' => 'primary'];
+    }
+    if (($offset + $perPage) < $total) {
+        $nav[] = ['text' => 'صفحه بعد ⬅️', 'callback_data' => 'adm_users_page_' . ($page + 1), 'style' => 'primary'];
+    }
+    if ($nav) {
+        $rows[] = $nav;
+    }
+
+    $rows[] = [['text' => '🔎 جستجوی کاربر (آیدی یا یوزرنیم)', 'callback_data' => 'adm_user_search', 'style' => 'success']];
+    $rows[] = [
+        ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
+        ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary'],
+    ];
+
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+    $txt = $prefix
+        . "👥 <b>مدیریت همه کاربران عضو</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "📊 کل کاربران: <b>{$total}</b> | 🚫 بن‌شده: <b>{$banned}</b>\n"
+        . "📄 صفحه <b>" . ($page + 1) . "</b> از <b>{$pages}</b>\n\n"
+        . "روی هر کاربر بزنید تا پرونده کامل، کیف پول، ربات‌ها و گزینه‌های مدیریتی باز شود 👇";
+
+    return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
+}
+
+function render_admin_user_control(int $targetUserId, ?string $notice = null): array
+{
+    $u = user_get($targetUserId);
+    if (!$u) {
+        return render_admin_users_page(0, '❌ کاربر مورد نظر یافت نشد.');
+    }
+
+    $isBan    = (int) ($u['is_banned'] ?? 0) === 1;
+    $uName    = !empty($u['username']) ? '@' . h((string) $u['username']) : 'ندارد';
+    $fName    = trim((string) ($u['first_name'] ?? '')) !== '' ? h((string) $u['first_name']) : 'نامشخص';
+    $balance  = (int) ($u['balance'] ?? 0);
+    $joinedAt = (string) ($u['created_at'] ?? '—');
+
+    $bStmt = db()->prepare("SELECT * FROM child_bots WHERE owner_id = ? AND status != 'deleted' ORDER BY id DESC");
+    $bStmt->execute([$targetUserId]);
+    $bots = $bStmt->fetchAll();
+
+    $txStmt = db()->prepare("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE user_id = ? AND type IN ('charge_sms', 'charge_manual')");
+    $txStmt->execute([$targetUserId]);
+    $totalPaid = (int) $txStmt->fetchColumn();
+
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+    $txt = $prefix
+        . "👤 <b>پرونده کامل کاربر</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "📛 نام: <b>{$fName}</b>\n"
+        . "🔗 یوزرنیم: {$uName}\n"
+        . "🆔 شناسه عددی: <code>{$targetUserId}</code>\n"
+        . "📌 وضعیت: " . ($isBan ? '🚫 <b>بن‌شده</b>' : '🟢 <b>فعال</b>') . "\n"
+        . "💳 موجودی کیف پول: <code>" . fmt_toman($balance) . "</code>\n"
+        . "💵 کل واریزی‌ها: <code>" . fmt_toman($totalPaid) . "</code>\n"
+        . "🤖 تعداد ربات‌های ساخته شده: <b>" . count($bots) . "</b>\n"
+        . "📅 تاریخ عضویت: <code>{$joinedAt}</code>";
+
+    $rows = [];
+    foreach ($bots as $b) {
+        $stIcon = $b['status'] === 'active' ? '🟢' : ($b['status'] === 'expired' ? '🔴' : '🟡');
+        $tpIcon = (($b['bot_type'] ?? 'vpn') === 'shop') ? '🛒' : '🛡';
+        $rows[] = [[
+            'text'          => "{$stIcon} {$tpIcon} مدیریت @{$b['bot_username']}",
+            'callback_data' => 'adm_bot_manage_' . $b['id'],
+            'style'         => $b['status'] === 'active' ? 'success' : 'primary',
+        ]];
+    }
+
+    $rows[] = [
+        ['text' => '💵 تغییر کیف پول', 'callback_data' => "adm_user_wallet_{$targetUserId}", 'style' => 'success'],
+        ['text' => '✉️ ارسال پیام مستقیم', 'callback_data' => "adm_dm_pick_{$targetUserId}", 'style' => 'primary'],
+    ];
+
+    if ($targetUserId !== SUPER_ADMIN_ID) {
+        $rows[] = [
+            ['text' => $isBan ? '✅ آنبن کردن کاربر' : '🚫 بن کردن کاربر', 'callback_data' => "adm_user_ban_{$targetUserId}", 'style' => $isBan ? 'success' : 'danger'],
+            ['text' => '🗑 حذف کامل کاربر', 'callback_data' => "adm_user_del_ask_{$targetUserId}", 'style' => 'danger'],
+        ];
+    }
+
+    $rows[] = [
+        ['text' => '🔙 لیست کاربران', 'callback_data' => 'adm_users_page_0', 'style' => 'primary'],
+        ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
+    ];
+
     return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
 }
 
@@ -1657,6 +1792,141 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        // Full Child Bot Deletion (2-Step Confirmation)
+        if (preg_match('/^adm_bot_del_ask_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $txt = "⚠️ <b>تایید حذف کامل ربات مشتری</b>\n"
+                    . "━━━━━━━━━━━━━━━━━━━━\n"
+                    . "🤖 ربات: <b>@{$bot['bot_username']}</b>\n"
+                    . "👤 مالک: <code>{$bot['owner_id']}</code>\n"
+                    . "🗄 دیتابیس: <code>{$bot['db_name']}</code>\n\n"
+                    . "<blockquote>❗ با تایید این گزینه، وب‌هوک ربات قطع شده، تمام فایل‌ها، دیتابیس اختصاصی و رکورد این ربات <b>برای همیشه حذف می‌شوند</b> و قابل بازگشت نیستند.</blockquote>";
+                $kb = [
+                    'inline_keyboard' => [
+                        [['text' => '🗑 بله، برای همیشه حذف شود', 'callback_data' => "adm_bot_del_confirm_{$bId}", 'style' => 'danger']],
+                        [['text' => '↩️ انصراف و بازگشت', 'callback_data' => "adm_bot_manage_{$bId}", 'style' => 'primary']],
+                    ],
+                ];
+                tg_edit($chatId, $msgId, $txt, $kb);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_del_confirm_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $botUsername = (string) $bot['bot_username'];
+                $ownerId     = (int) $bot['owner_id'];
+                delete_child_bot($bot);
+                if ($ownerId > 0 && $ownerId !== SUPER_ADMIN_ID) {
+                    @tg_send($ownerId, "⚠️ ربات <b>@{$botUsername}</b> توسط مدیریت سیستم به‌طور کامل حذف شد.");
+                }
+                $panel = render_admin_panel("🗑 ربات <b>@{$botUsername}</b> (فایل‌ها + دیتابیس + وب‌هوک) به‌طور کامل حذف شد.");
+                tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
+            } else {
+                $panel = render_admin_panel('❌ ربات مورد نظر یافت نشد یا قبلاً حذف شده است.');
+                tg_edit($chatId, $msgId, $panel['text'], $panel['kb']);
+            }
+            exit('OK');
+        }
+
+        // Full Member Users Management
+        if (preg_match('/^adm_users_page_(\d+)$/', $cbData, $m)) {
+            $v = render_admin_users_page((int) $m[1]);
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_user_search') {
+            user_set_step($fromId, 'adm_await_user_search');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🔎 <b>جستجوی کاربر عضو</b>\n\nآیدی عددی کاربر (مثلاً <code>273009289</code>) یا یوزرنیم تلگرام (مثلاً <code>@username</code>) یا قسمتی از نام او را ارسال کنید:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'adm_users_page_0', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_manage_(\d+)$/', $cbData, $m)) {
+            $v = render_admin_user_control((int) $m[1]);
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_wallet_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            user_set_step($fromId, 'adm_await_user_wallet', ['target_id' => $tId]);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💵 <b>تغییر موجودی کیف پول کاربر <code>{$tId}</code></b>\n\nمبلغ به تومان را ارسال کنید (مثبت برای شارژ مثل <code>500000</code>، منفی برای کسر مثل <code>-100000</code>):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => "adm_user_manage_{$tId}", 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_ban_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            if ($tId !== SUPER_ADMIN_ID) {
+                $uRow = user_get($tId);
+                if ($uRow) {
+                    $newBan = (int) $uRow['is_banned'] === 1 ? 0 : 1;
+                    db()->prepare('UPDATE users SET is_banned = ? WHERE id = ?')->execute([$newBan, $tId]);
+                    $v = render_admin_user_control($tId, $newBan === 1 ? '🚫 کاربر با موفقیت بن شد.' : '✅ کاربر با موفقیت آنبن شد.');
+                    tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+                }
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_del_ask_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            if ($tId === SUPER_ADMIN_ID) {
+                tg_answer($cbId, 'امکان حذف ادمین کل وجود ندارد.', true);
+                exit('OK');
+            }
+            $uRow = user_get($tId);
+            if ($uRow) {
+                $bCntStmt = db()->prepare("SELECT COUNT(*) FROM child_bots WHERE owner_id = ? AND status != 'deleted'");
+                $bCntStmt->execute([$tId]);
+                $bCnt = (int) $bCntStmt->fetchColumn();
+                $uTag = !empty($uRow['username']) ? '@' . h((string) $uRow['username']) : h((string) ($uRow['first_name'] ?: 'کاربر'));
+                $txt = "⚠️ <b>تایید حذف کامل کاربر از ربات‌ساز</b>\n"
+                    . "━━━━━━━━━━━━━━━━━━━━\n"
+                    . "👤 کاربر: <b>{$uTag}</b> (<code>{$tId}</code>)\n"
+                    . "🤖 ربات‌های متصل که حذف می‌شوند: <b>{$bCnt} عدد</b>\n\n"
+                    . "<blockquote>❗ با تایید این گزینه، تمام ربات‌های این کاربر (فایل‌ها + دیتابیس + وب‌هوک) و همچنین حساب کاربری او <b>برای همیشه حذف می‌شوند</b>.</blockquote>";
+                $kb = [
+                    'inline_keyboard' => [
+                        [['text' => '🗑 بله، کاربر و ربات‌هایش حذف شوند', 'callback_data' => "adm_user_del_confirm_{$tId}", 'style' => 'danger']],
+                        [['text' => '↩️ انصراف و بازگشت', 'callback_data' => "adm_user_manage_{$tId}", 'style' => 'primary']],
+                    ],
+                ];
+                tg_edit($chatId, $msgId, $txt, $kb);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_del_confirm_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            $res = delete_user_completely($tId);
+            if (!empty($res['ok'])) {
+                $v = render_admin_users_page(0, "🗑 کاربر <code>{$tId}</code> و <b>{$res['deleted_bots']}</b> ربات متصل به او به‌طور کامل حذف شدند.");
+            } else {
+                $v = render_admin_users_page(0, '❌ ' . ($res['error'] ?? 'خطا در حذف کاربر.'));
+            }
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
         // Force Join Settings
         if ($cbData === 'adm_force_join') {
             $en   = setting_get('force_join_enabled', '0') === '1';
@@ -2555,6 +2825,75 @@ if ($isAdmin) {
             $panel = render_admin_panel('❌ مبلغ نامعتبر است.');
             tg_send($chatId, $panel['text'], $panel['kb']);
         }
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_user_wallet') {
+        $tId   = (int) ($stepData['target_id'] ?? 0);
+        $delta = (int) preg_replace('/[^0-9\-]/', '', normalize_digits($text));
+        user_set_step($fromId, 'none');
+        if ($tId > 0 && $delta !== 0 && user_get($tId)) {
+            if ($delta > 0) {
+                $bal  = wallet_credit($tId, $delta, 'admin_adjust', 'افزایش موجودی توسط مدیریت');
+                $note = '✅ کیف پول کاربر شارژ شد. موجودی جدید: <code>' . fmt_toman($bal) . '</code>';
+            } else {
+                $r    = wallet_debit($tId, abs($delta), 'admin_adjust', 'کسر موجودی توسط مدیریت');
+                $note = $r['ok'] ? '✅ کسر شد. موجودی جدید: <code>' . fmt_toman($r['balance']) . '</code>' : '❌ موجودی کاربر کافی نیست.';
+            }
+            $v = render_admin_user_control($tId, $note);
+            tg_send($chatId, $v['text'], $v['kb']);
+        } else {
+            $v = render_admin_user_control($tId, '❌ مبلغ نامعتبر است.');
+            tg_send($chatId, $v['text'], $v['kb']);
+        }
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_user_search') {
+        user_set_step($fromId, 'none');
+        $q = trim(ltrim(normalize_digits($text), '@'));
+        if ($q === '') {
+            $v = render_admin_users_page(0, '❌ عبارت جستجو خالی است.');
+            tg_send($chatId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+        if (ctype_digit($q)) {
+            $found = user_get((int) $q);
+            if ($found) {
+                $v = render_admin_user_control((int) $found['id'], '🔎 نتیجه جستجو:');
+                tg_send($chatId, $v['text'], $v['kb']);
+                exit('OK');
+            }
+        }
+        $like = '%' . $q . '%';
+        $sStmt = db()->prepare("SELECT id, username, first_name, is_banned FROM users WHERE username LIKE ? OR first_name LIKE ? OR CAST(id AS CHAR) LIKE ? ORDER BY updated_at DESC LIMIT 15");
+        $sStmt->execute([$like, $like, $like]);
+        $matches = $sStmt->fetchAll();
+        if (count($matches) === 1) {
+            $v = render_admin_user_control((int) $matches[0]['id'], '🔎 کاربر یافت شد:');
+            tg_send($chatId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+        if (empty($matches)) {
+            $v = render_admin_users_page(0, '❌ هیچ کاربری با عبارت <code>' . h($q) . '</code> یافت نشد.');
+            tg_send($chatId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+        $rows = [];
+        foreach ($matches as $mu) {
+            $icon  = (int) $mu['is_banned'] === 1 ? '🚫 ' : '👤 ';
+            $label = !empty($mu['username']) ? '@' . $mu['username'] : ($mu['first_name'] ?: 'کاربر');
+            $rows[] = [[
+                'text'          => "{$icon}{$label} • {$mu['id']}",
+                'callback_data' => 'adm_user_manage_' . $mu['id'],
+                'style'         => (int) $mu['is_banned'] === 1 ? 'danger' : 'primary',
+            ]];
+        }
+        $rows[] = [
+            ['text' => '🔎 جستجوی مجدد', 'callback_data' => 'adm_user_search', 'style' => 'success'],
+            ['text' => '🔙 لیست کاربران', 'callback_data' => 'adm_users_page_0', 'style' => 'primary'],
+        ];
+        tg_send($chatId, "🔎 <b>نتایج جستجو برای:</b> <code>" . h($q) . "</code> (" . count($matches) . " مورد)", ['inline_keyboard' => $rows]);
         exit('OK');
     }
 

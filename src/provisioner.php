@@ -424,26 +424,82 @@ function update_child_bot_token(array $bot, string $newToken): array
 
 function delete_child_bot(array $bot): void
 {
-    tg_call_with_token((string) $bot['bot_token'], 'deleteWebhook');
-    $botDir = BOTS_DIR . '/' . $bot['slug'];
-    if (is_dir($botDir)) {
-        rrmdir_safe($botDir);
+    if (!empty($bot['bot_token'])) {
+        tg_call_with_token((string) $bot['bot_token'], 'deleteWebhook', ['drop_pending_updates' => true]);
     }
+
+    $slug = (string) ($bot['slug'] ?? '');
+    if (preg_match('/^bot_\d+$/', $slug)) {
+        $botsBaseReal = realpath(BOTS_DIR);
+        $botDir       = BOTS_DIR . '/' . $slug;
+        $botDirReal   = realpath($botDir);
+        if (
+            $botsBaseReal !== false
+            && $botDirReal !== false
+            && str_starts_with($botDirReal, $botsBaseReal . DIRECTORY_SEPARATOR)
+            && is_dir($botDirReal)
+        ) {
+            rrmdir_safe($botDirReal);
+        }
+    }
+
     try {
         $adminPdo = db_admin();
-        $dbName = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $bot['db_name']);
-        $dbUser = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $bot['db_user']);
-        if ($dbName !== '') {
+        $dbName = (string) ($bot['db_name'] ?? '');
+        $dbUser = (string) ($bot['db_user'] ?? '');
+        if (
+            preg_match('/^kb_[a-zA-Z0-9_]+$/', $dbName)
+            && $dbName !== DB_NAME
+        ) {
             $adminPdo->exec("DROP DATABASE IF EXISTS `{$dbName}`");
         }
-        if ($dbUser !== '') {
+        if (
+            preg_match('/^kb_[a-zA-Z0-9_]+$/', $dbUser)
+            && $dbUser !== DB_USER
+            && $dbUser !== DB_PROV_USER
+        ) {
             $adminPdo->exec("DROP USER IF EXISTS '{$dbUser}'@'localhost'");
             $adminPdo->exec("FLUSH PRIVILEGES");
         }
     } catch (Throwable $e) {
         error_log('Drop child DB error: ' . $e->getMessage());
     }
-    db()->prepare("UPDATE child_bots SET status = 'deleted' WHERE id = ?")->execute([(int) $bot['id']]);
+
+    $bId = (int) ($bot['id'] ?? 0);
+    if ($bId > 0) {
+        try {
+            db()->prepare("UPDATE invoices SET status = 'cancelled' WHERE child_bot_id = ? AND status = 'pending'")->execute([$bId]);
+        } catch (Throwable $e) {
+            // ignore if column differs
+        }
+        db()->prepare("DELETE FROM child_bots WHERE id = ?")->execute([$bId]);
+    }
+}
+
+function delete_user_completely(int $userId): array
+{
+    if ($userId <= 0 || $userId === SUPER_ADMIN_ID) {
+        return ['ok' => false, 'error' => 'امکان حذف ادمین کل وجود ندارد.'];
+    }
+
+    $botsStmt = db()->prepare("SELECT * FROM child_bots WHERE owner_id = ?");
+    $botsStmt->execute([$userId]);
+    $bots = $botsStmt->fetchAll();
+
+    $deletedBots = 0;
+    foreach ($bots as $bot) {
+        delete_child_bot($bot);
+        $deletedBots++;
+    }
+
+    try {
+        db()->prepare("DELETE FROM invoices WHERE user_id = ? AND status = 'pending'")->execute([$userId]);
+    } catch (Throwable $e) {
+        // ignore
+    }
+    db()->prepare("DELETE FROM users WHERE id = ?")->execute([$userId]);
+
+    return ['ok' => true, 'deleted_bots' => $deletedBots];
 }
 
 function sync_template_to_child_bot(array $bot): array
