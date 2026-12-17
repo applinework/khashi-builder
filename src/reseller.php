@@ -1,0 +1,272 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * KashiBuilder — Reseller Panel (kashinet-panel) REST API Client & Provisioner
+ *
+ * Supported API endpoints (Authorization: Bearer <TOKEN>):
+ * - POST /panel/api/admins/add                        (username, password, role_id)
+ * - GET  /panel/api/admins/get/:id                    (usage & status)
+ * - POST /panel/api/admins/update/:id                 (recharge / change role_id)
+ * - POST /panel/api/admins/disable/:id                (disable reseller admin)
+ * - POST /panel/api/admins/users/disableActive/:id    (disable reseller's active users)
+ * - POST /panel/api/admins/enable/:id                 (enable reseller admin)
+ * - POST /panel/api/admins/users/activateDisabled/:id (re-enable reseller's users)
+ * - POST /panel/api/admins/users/syncInbounds/:id     (sync inbounds to reseller's users)
+ */
+
+function reseller_panel_base_url(): string
+{
+    return rtrim(trim(setting_get('reseller_panel_url', '')), '/');
+}
+
+function reseller_panel_token(): string
+{
+    return trim(setting_get('reseller_panel_token', ''));
+}
+
+function reseller_is_configured(): bool
+{
+    return reseller_panel_base_url() !== '' && reseller_panel_token() !== '';
+}
+
+function reseller_api_request(string $method, string $endpoint, ?array $body = null, int $timeout = 18): array
+{
+    $base  = reseller_panel_base_url();
+    $token = reseller_panel_token();
+
+    if ($base === '' || $token === '') {
+        return ['ok' => false, 'status' => 0, 'error' => 'اتصال پنل نمایندگی هنوز توسط مدیریت تنظیم نشده است.'];
+    }
+
+    $url = $base . '/' . ltrim($endpoint, '/');
+    $headers = [
+        'Authorization: Bearer ' . $token,
+        'Accept: application/json',
+    ];
+
+    $ch = curl_init($url);
+    $opts = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_FOLLOWLOCATION => true,
+    ];
+
+    $methodUpper = strtoupper($method);
+    if ($methodUpper === 'POST') {
+        $opts[CURLOPT_POST] = true;
+        if ($body !== null) {
+            $headers[] = 'Content-Type: application/json';
+            $opts[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_UNICODE);
+        } else {
+            $opts[CURLOPT_POSTFIELDS] = '';
+        }
+    } elseif ($methodUpper !== 'GET') {
+        $opts[CURLOPT_CUSTOMREQUEST] = $methodUpper;
+        if ($body !== null) {
+            $headers[] = 'Content-Type: application/json';
+            $opts[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_UNICODE);
+        }
+    }
+
+    $opts[CURLOPT_HTTPHEADER] = $headers;
+    curl_setopt_array($ch, $opts);
+
+    $raw  = curl_exec($ch);
+    $err  = curl_error($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($raw === false) {
+        return ['ok' => false, 'status' => 0, 'error' => 'خطای شبکه در اتصال به پنل: ' . $err];
+    }
+
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        return [
+            'ok'     => ($code >= 200 && $code < 300),
+            'status' => $code,
+            'raw'    => $raw,
+            'error'  => ($code >= 200 && $code < 300) ? '' : "پاسخ نامعتبر از پنل (HTTP {$code})",
+        ];
+    }
+
+    $isOk = ($code >= 200 && $code < 300);
+    if (array_key_exists('success', $decoded)) {
+        $isOk = $isOk && (bool) $decoded['success'];
+    } elseif (array_key_exists('ok', $decoded)) {
+        $isOk = $isOk && (bool) $decoded['ok'];
+    }
+
+    $msg = (string) ($decoded['msg'] ?? $decoded['message'] ?? $decoded['error'] ?? '');
+    return [
+        'ok'     => $isOk,
+        'status' => $code,
+        'data'   => $decoded,
+        'error'  => $isOk ? '' : ($msg !== '' ? $msg : "خطای پنل (HTTP {$code})"),
+    ];
+}
+
+function reseller_extract_admin_id(array $data): int
+{
+    $candidates = [
+        $data['obj']['id'] ?? null,
+        $data['obj']['admin']['id'] ?? null,
+        $data['data']['id'] ?? null,
+        $data['admin']['id'] ?? null,
+        $data['id'] ?? null,
+    ];
+    foreach ($candidates as $c) {
+        if (is_numeric($c) && (int) $c > 0) {
+            return (int) $c;
+        }
+    }
+    return 0;
+}
+
+function reseller_random_password(int $len = 12): string
+{
+    $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    $out = '';
+    $max = strlen($chars) - 1;
+    for ($i = 0; $i < $len; $i++) {
+        $out .= $chars[random_int(0, $max)];
+    }
+    return $out;
+}
+
+function reseller_create_panel(int $ownerId, array $plan): array
+{
+    if (!reseller_is_configured()) {
+        return ['ok' => false, 'error' => 'اتصال پنل نمایندگی توسط مدیریت تنظیم نشده است.'];
+    }
+
+    $price    = (int) ($plan['price_toman'] ?? 0);
+    $days     = max(1, (int) ($plan['duration_days'] ?? 30));
+    $roleId   = (int) ($plan['role_id'] ?? 0);
+    $planId   = (int) ($plan['id'] ?? 0);
+    $planName = (string) ($plan['title'] ?? 'پنل نمایندگی');
+
+    $uRow = user_ensure($ownerId);
+    if ($price > 0 && (int) $uRow['balance'] < $price) {
+        return [
+            'ok'       => false,
+            'need_top' => true,
+            'missing'  => $price - (int) $uRow['balance'],
+            'error'    => 'موجودی کیف پول کافی نیست.',
+        ];
+    }
+
+    $username = 'rs_' . substr((string) $ownerId, -4) . '_' . strtolower(bin2hex(random_bytes(2)));
+    $password = reseller_random_password(12);
+
+    $apiRes = reseller_api_request('POST', '/panel/api/admins/add', [
+        'username' => $username,
+        'password' => $password,
+        'role_id'  => $roleId,
+    ]);
+
+    if (empty($apiRes['ok'])) {
+        return ['ok' => false, 'error' => 'خطا در ساخت پنل در سرور: ' . ($apiRes['error'] ?? 'نامشخص')];
+    }
+
+    $remoteId = reseller_extract_admin_id((array) ($apiRes['data'] ?? []));
+
+    if ($price > 0) {
+        $debit = wallet_debit($ownerId, $price, 'reseller_buy', "خرید پنل نمایندگی ({$planName}) — {$username}");
+        if (!$debit['ok']) {
+            if ($remoteId > 0) {
+                reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+            }
+            return ['ok' => false, 'error' => 'موجودی کیف پول کافی نیست.'];
+        }
+    }
+
+    $loginUrl  = reseller_panel_base_url() . '/';
+    $expiresAt = date('Y-m-d H:i:s', time() + ($days * 86400));
+
+    $stmt = db()->prepare(
+        "INSERT INTO reseller_panels (owner_id, plan_id, role_id, remote_admin_id, username, password, login_url, status, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)"
+    );
+    $stmt->execute([$ownerId, $planId, $roleId, $remoteId, $username, $password, $loginUrl, $expiresAt]);
+    $panelId = (int) db()->lastInsertId();
+
+    $pStmt = db()->prepare('SELECT * FROM reseller_panels WHERE id = ? LIMIT 1');
+    $pStmt->execute([$panelId]);
+    return ['ok' => true, 'panel' => $pStmt->fetch()];
+}
+
+function reseller_get_remote_info(int $remoteAdminId): array
+{
+    if ($remoteAdminId <= 0) {
+        return ['ok' => false, 'error' => 'شناسه پنل ثبت نشده است.'];
+    }
+    return reseller_api_request('GET', "/panel/api/admins/get/{$remoteAdminId}");
+}
+
+function reseller_disable_panel(array $panel, string $newStatus = 'suspended'): array
+{
+    $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
+    if ($remoteId > 0) {
+        reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+        reseller_api_request('POST', "/panel/api/admins/users/disableActive/{$remoteId}");
+    }
+    db()->prepare('UPDATE reseller_panels SET status = ? WHERE id = ?')->execute([$newStatus, (int) $panel['id']]);
+    return ['ok' => true];
+}
+
+function reseller_enable_panel(array $panel): array
+{
+    $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
+    if ($remoteId > 0) {
+        $r1 = reseller_api_request('POST', "/panel/api/admins/enable/{$remoteId}");
+        reseller_api_request('POST', "/panel/api/admins/users/activateDisabled/{$remoteId}");
+        if (empty($r1['ok'])) {
+            return ['ok' => false, 'error' => $r1['error'] ?? 'خطا در فعال‌سازی پنل'];
+        }
+    }
+    db()->prepare("UPDATE reseller_panels SET status = 'active' WHERE id = ?")->execute([(int) $panel['id']]);
+    return ['ok' => true];
+}
+
+function reseller_update_role(array $panel, array $newPlan): array
+{
+    $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
+    $newRole  = (int) ($newPlan['role_id'] ?? 0);
+    if ($remoteId > 0) {
+        $res = reseller_api_request('POST', "/panel/api/admins/update/{$remoteId}", [
+            'role_id' => $newRole,
+        ]);
+        if (empty($res['ok'])) {
+            return ['ok' => false, 'error' => $res['error'] ?? 'خطا در بروزرسانی پلن در سرور'];
+        }
+    }
+    db()->prepare('UPDATE reseller_panels SET plan_id = ?, role_id = ? WHERE id = ?')
+        ->execute([(int) $newPlan['id'], $newRole, (int) $panel['id']]);
+    return ['ok' => true];
+}
+
+function reseller_sync_inbounds(array $panel): array
+{
+    $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
+    if ($remoteId <= 0) {
+        return ['ok' => false, 'error' => 'شناسه پنل نامعتبر است.'];
+    }
+    return reseller_api_request('POST', "/panel/api/admins/users/syncInbounds/{$remoteId}");
+}
+
+function reseller_format_bytes(int|float $bytes): string
+{
+    if ($bytes <= 0) {
+        return '0 MB';
+    }
+    $gb = $bytes / (1024 * 1024 * 1024);
+    if ($gb >= 1) {
+        return number_format($gb, 2) . ' GB';
+    }
+    return number_format($bytes / (1024 * 1024), 1) . ' MB';
+}

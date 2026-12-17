@@ -40,6 +40,45 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
             $pdo->exec("ALTER TABLE `child_bots` ADD COLUMN `bot_type` ENUM('vpn','shop') NOT NULL DEFAULT 'vpn' AFTER `owner_id`");
         }
         $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('shop_monthly_price_toman', '550000')");
+        $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_url', '')");
+        $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_token', '')");
+        $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_enabled', '1')");
+
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `reseller_plans` (
+                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `title` VARCHAR(120) NOT NULL,
+                `role_id` INT UNSIGNED NOT NULL,
+                `price_toman` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                `duration_days` INT UNSIGNED NOT NULL DEFAULT 30,
+                `description` TEXT NULL,
+                `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+                `sort_order` INT NOT NULL DEFAULT 0,
+                `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
+
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `reseller_panels` (
+                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `owner_id` BIGINT NOT NULL,
+                `plan_id` INT UNSIGNED NOT NULL,
+                `role_id` INT UNSIGNED NOT NULL,
+                `remote_admin_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                `username` VARCHAR(100) NOT NULL,
+                `password` VARCHAR(120) NOT NULL,
+                `login_url` VARCHAR(255) NOT NULL DEFAULT '',
+                `status` ENUM('active','expired','suspended','deleted') NOT NULL DEFAULT 'active',
+                `expires_at` DATETIME NOT NULL,
+                `auto_renew` TINYINT(1) NOT NULL DEFAULT 1,
+                `expiry_notified_stage` TINYINT NOT NULL DEFAULT 0,
+                `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_rp_owner` (`owner_id`),
+                KEY `idx_rp_status_exp` (`status`, `expires_at`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }
