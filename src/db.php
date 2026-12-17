@@ -79,6 +79,10 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
                 KEY `idx_rp_status_exp` (`status`, `expires_at`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         ");
+        $gbCol = $pdo->query("SHOW COLUMNS FROM `reseller_plans` LIKE 'traffic_gb'")->fetch();
+        if (!$gbCol) {
+            $pdo->exec("ALTER TABLE `reseller_plans` ADD COLUMN `traffic_gb` INT UNSIGNED NOT NULL DEFAULT 0 AFTER `role_id`");
+        }
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }

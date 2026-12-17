@@ -542,7 +542,7 @@ function render_reseller_hub(array $user, ?string $notice = null): array
         $txt .= "🛒 <b>پلن‌های خرید پنل جدید:</b>";
         foreach ($plans as $pl) {
             $rows[] = [[
-                'text'          => "💎 {$pl['title']} — " . fmt_toman((int) $pl['price_toman']) . " ({$pl['duration_days']} روز)",
+                'text'          => "💎 {$pl['title']} • " . ((int) ($pl['traffic_gb'] ?? 0) > 0 ? $pl['traffic_gb'] . ' گیگ' : 'نامحدود') . " • " . fmt_toman((int) $pl['price_toman']) . " ({$pl['duration_days']} روز)",
                 'callback_data' => 'reseller_plan_' . $pl['id'],
                 'style'         => 'success',
             ]];
@@ -701,7 +701,7 @@ function render_admin_reseller_plans(?string $notice = null): array
     } else {
         foreach ($plans as $pl) {
             $st = (int) $pl['is_active'] === 1 ? '🟢' : '🔴';
-            $txt .= "{$st} <b>" . h((string) $pl['title']) . "</b> — Role ID: <code>{$pl['role_id']}</code> | <code>" . fmt_toman((int) $pl['price_toman']) . "</code> | {$pl['duration_days']} روز\n";
+            $txt .= "{$st} <b>" . h((string) $pl['title']) . "</b> — " . ((int) ($pl['traffic_gb'] ?? 0) > 0 ? $pl['traffic_gb'] . ' گیگ' : 'نامحدود') . " | Role <code>{$pl['role_id']}</code> | <code>" . fmt_toman((int) $pl['price_toman']) . "</code> | {$pl['duration_days']} روز\n";
             $rows[] = [
                 ['text' => "{$st} {$pl['title']} (Role #{$pl['role_id']})", 'callback_data' => 'adm_rp_plan_toggle_' . $pl['id'], 'style' => (int) $pl['is_active'] === 1 ? 'success' : 'primary'],
                 ['text' => '🗑 حذف', 'callback_data' => 'adm_rp_plan_del_' . $pl['id'], 'style' => 'danger'],
@@ -1911,6 +1911,7 @@ if ($callbackQuery) {
         $txt = "💎 <b>جزئیات پلن پنل نمایندگی</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
             . "📦 نام پلن: <b>" . h((string) $plan['title']) . "</b>\n"
+            . "🗂 حجم: <b>" . ((int) ($plan['traffic_gb'] ?? 0) > 0 ? $plan['traffic_gb'] . ' گیگابایت' : 'نامحدود') . "</b>\n"
             . "⏳ مدت اعتبار: <b>{$plan['duration_days']} روز</b>\n"
             . "💰 قیمت: <code>" . fmt_toman($price) . "</code>\n"
             . ($desc !== '' ? "\n<blockquote>📝 " . h($desc) . "</blockquote>\n" : '')
@@ -2135,13 +2136,27 @@ if ($callbackQuery) {
         }
 
         if ($cbData === 'adm_rp_plan_add') {
-            user_set_step($fromId, 'adm_await_rp_plan_add');
+            user_set_step($fromId, 'adm_await_rpw_title', []);
             tg_edit(
                 $chatId,
                 $msgId,
-                "➕ <b>افزودن پلن جدید پنل نمایندگی</b>\n\nاطلاعات پلن را با جداکننده <code>|</code> در یک خط ارسال کنید:\n<code>نام پلن | role_id | قیمت به تومان | مدت به روز | توضیحات</code>\n\nمثال:\n<code>نمایندگی ۱۰۰ گیگ | 2 | 450000 | 30 | سقف ۵۰ کاربر + همه لوکیشن‌ها</code>",
+                "➕ <b>افزودن پلن جدید نمایندگی</b> — مرحله ۱ از ۶\n━━━━━━━━━━━━━━━━━━━━\n🏷 <b>اسم پلن</b> را بفرستید:\n<i>مثال: نمایندگی ۱۰۰ گیگ</i>",
                 ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_rp_plans', 'style' => 'danger']]]]
             );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_rpw_skipdesc') {
+            $d = !empty($user['step_data']) ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            if (($user['step'] ?? '') === 'adm_await_rpw_desc' && !empty($d['title'])) {
+                db()->prepare('INSERT INTO reseller_plans (title, role_id, traffic_gb, price_toman, duration_days, description) VALUES (?, ?, ?, ?, ?, ?)')
+                    ->execute([$d['title'], (int) $d['role_id'], (int) $d['gb'], (int) $d['price'], (int) $d['days'], '']);
+                user_set_step($fromId, 'none');
+                $v = render_admin_reseller_plans('✅ پلن <b>' . h((string) $d['title']) . '</b> با موفقیت اضافه شد.');
+            } else {
+                $v = render_admin_reseller_plans('❌ جلسه افزودن پلن منقضی شده است.');
+            }
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
             exit('OK');
         }
 
@@ -3533,24 +3548,87 @@ if ($isAdmin) {
         exit('OK');
     }
 
-    if ($step === 'adm_await_rp_plan_add') {
-        user_set_step($fromId, 'none');
-        $parts = array_map('trim', explode('|', normalize_digits($text)));
-        if (count($parts) >= 4) {
-            $title  = $parts[0];
-            $roleId = (int) preg_replace('/[^0-9]/', '', $parts[1]);
-            $price  = (int) preg_replace('/[^0-9]/', '', $parts[2]);
-            $days   = max(1, (int) preg_replace('/[^0-9]/', '', $parts[3]));
-            $desc   = $parts[4] ?? '';
-            if ($title !== '' && $roleId > 0) {
-                db()->prepare('INSERT INTO reseller_plans (title, role_id, price_toman, duration_days, description) VALUES (?, ?, ?, ?, ?)')
-                    ->execute([$title, $roleId, $price, $days, $desc]);
-                $v = render_admin_reseller_plans('✅ پلن <b>' . h($title) . '</b> (Role #' . $roleId . ') اضافه شد.');
-            } else {
-                $v = render_admin_reseller_plans('❌ نام پلن یا Role ID معتبر نیست.');
-            }
+    $cancelKb = ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_rp_plans', 'style' => 'danger']]]];
+
+    if ($step === 'adm_await_rpw_title') {
+        $title = trim($text);
+        if ($title === '' || mb_strlen($title) > 100) {
+            tg_send($chatId, "❌ اسم پلن نامعتبر است. دوباره بفرستید:", $cancelKb);
+            exit('OK');
+        }
+        user_set_step($fromId, 'adm_await_rpw_gb', ['title' => $title]);
+        tg_send($chatId, "✅ اسم: <b>" . h($title) . "</b>\n\n➕ مرحله ۲ از ۶\n📦 <b>حجم پلن</b> را به <b>گیگابایت</b> بفرستید (برای نامحدود <code>0</code>):\n<i>مثال: 100</i>", $cancelKb);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_rpw_gb') {
+        $raw = trim(normalize_digits($text));
+        if (!preg_match('/^\d+$/', $raw)) {
+            tg_send($chatId, "❌ فقط عدد (گیگابایت) بفرستید. مثال: <code>100</code>", $cancelKb);
+            exit('OK');
+        }
+        $stepData['gb'] = (int) $raw;
+        user_set_step($fromId, 'adm_await_rpw_price', $stepData);
+        $gbLbl = $stepData['gb'] > 0 ? $stepData['gb'] . ' گیگ' : 'نامحدود';
+        tg_send($chatId, "✅ حجم: <b>{$gbLbl}</b>\n\n➕ مرحله ۳ از ۶\n💰 <b>قیمت پلن</b> را به <b>تومان</b> بفرستید:\n<i>مثال: 450000</i>", $cancelKb);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_rpw_price') {
+        $raw = preg_replace('/[^0-9]/', '', normalize_digits($text));
+        if ($raw === '' || $raw === null) {
+            tg_send($chatId, "❌ قیمت را فقط به صورت عدد (تومان) بفرستید. مثال: <code>450000</code>", $cancelKb);
+            exit('OK');
+        }
+        $stepData['price'] = (int) $raw;
+        user_set_step($fromId, 'adm_await_rpw_days', $stepData);
+        tg_send($chatId, "✅ قیمت: <code>" . fmt_toman($stepData['price']) . "</code>\n\n➕ مرحله ۴ از ۶\n⏳ <b>مدت اعتبار</b> را به <b>روز</b> بفرستید:\n<i>مثال: 30</i>", $cancelKb);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_rpw_days') {
+        $raw = preg_replace('/[^0-9]/', '', normalize_digits($text));
+        $days = (int) $raw;
+        if ($days < 1) {
+            tg_send($chatId, "❌ تعداد روز باید حداقل ۱ باشد. مثال: <code>30</code>", $cancelKb);
+            exit('OK');
+        }
+        $stepData['days'] = $days;
+        user_set_step($fromId, 'adm_await_rpw_role', $stepData);
+        tg_send($chatId, "✅ مدت: <b>{$days} روز</b>\n\n➕ مرحله ۵ از ۶\n🔑 <b>Role ID</b> این پلن را در پنل بفرستید (شماره رول ساخته‌شده در Admin Roles پنل):\n<i>مثال: 2</i>", $cancelKb);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_rpw_role') {
+        $raw = preg_replace('/[^0-9]/', '', normalize_digits($text));
+        $role = (int) $raw;
+        if ($role < 1) {
+            tg_send($chatId, "❌ Role ID باید یک عدد بزرگ‌تر از صفر باشد. مثال: <code>2</code>", $cancelKb);
+            exit('OK');
+        }
+        $stepData['role_id'] = $role;
+        user_set_step($fromId, 'adm_await_rpw_desc', $stepData);
+        tg_send(
+            $chatId,
+            "✅ Role ID: <code>{$role}</code>\n\n➕ مرحله ۶ از ۶\n📝 <b>توضیحات پلن</b> را بفرستید (اختیاری):\n<i>مثال: سقف ۵۰ کاربر + همه لوکیشن‌ها</i>",
+            ['inline_keyboard' => [
+                [['text' => '⏭ بدون توضیحات و ذخیره', 'callback_data' => 'adm_rpw_skipdesc', 'style' => 'success']],
+                [['text' => '❌ انصراف', 'callback_data' => 'adm_rp_plans', 'style' => 'danger']],
+            ]]
+        );
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_rpw_desc') {
+        $desc = trim($text);
+        if (!empty($stepData['title'])) {
+            db()->prepare('INSERT INTO reseller_plans (title, role_id, traffic_gb, price_toman, duration_days, description) VALUES (?, ?, ?, ?, ?, ?)')
+                ->execute([$stepData['title'], (int) $stepData['role_id'], (int) $stepData['gb'], (int) $stepData['price'], (int) $stepData['days'], $desc]);
+            user_set_step($fromId, 'none');
+            $v = render_admin_reseller_plans('✅ پلن <b>' . h((string) $stepData['title']) . '</b> با موفقیت اضافه شد.');
         } else {
-            $v = render_admin_reseller_plans('❌ فرمت نادرست است. مثال: <code>نمایندگی ۱۰۰ گیگ | 2 | 450000 | 30 | توضیحات</code>');
+            user_set_step($fromId, 'none');
+            $v = render_admin_reseller_plans('❌ جلسه افزودن پلن منقضی شده است.');
         }
         tg_send($chatId, $v['text'], $v['kb']);
         exit('OK');
