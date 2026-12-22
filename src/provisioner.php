@@ -174,12 +174,19 @@ PHP;
     }
 }
 
-function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn'): array
+function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn', bool $isTrial = false): array
 {
     $botType  = ($botType === 'shop') ? 'shop' : 'vpn';
     $botToken = trim($botToken);
     if (!is_valid_bot_token_format($botToken)) {
         return ['ok' => false, 'error' => 'فرمت توکن ربات معتبر نیست.'];
+    }
+
+    if ($isTrial && $ownerId !== SUPER_ADMIN_ID) {
+        $uCheck = user_get($ownerId);
+        if ($uCheck && (int) ($uCheck['trial_used'] ?? 0) === 1) {
+            return ['ok' => false, 'error' => 'شما قبلاً از تست رایگان ۲۴ ساعته خود استفاده کرده‌اید. برای ساخت ربات جدید از بخش «ساخت ربات جدید» اقدام کنید.'];
+        }
     }
 
     $tplDir = ($botType === 'shop') ? (BUILDER_ROOT . '/template_shop') : TEMPLATE_DIR;
@@ -218,10 +225,12 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
         return ['ok' => false, 'error' => "حداکثر تعداد ربات مجاز برای هر کاربر ({$maxBots} ربات) تکمیل شده است."];
     }
 
-    $monthlyPrice = ($botType === 'shop')
-        ? (int) setting_get('shop_monthly_price_toman', '550000')
-        : (int) setting_get('monthly_price_toman', '550000');
-    $freeQuota    = max(0, (int) setting_get('free_trial_quota_toman', '0'));
+    $monthlyPrice = $isTrial
+        ? 0
+        : (($botType === 'shop')
+            ? (int) setting_get('shop_monthly_price_toman', '550000')
+            : (int) setting_get('monthly_price_toman', '550000'));
+    $freeQuota    = $isTrial ? 0 : max(0, (int) setting_get('free_trial_quota_toman', '0'));
 
     // 2. Pre-check wallet balance BEFORE provisioning (actual debit happens AFTER successful install)
     if ($monthlyPrice > 0) {
@@ -241,7 +250,9 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
     $dbUser    = 'kbu_' . $botTgId;
     $dbPass    = bin2hex(random_bytes(16));
     $smsSecret = bin2hex(random_bytes(16));
-    $expiresAt = date('Y-m-d H:i:s', strtotime('+30 days'));
+    $expiresAt = $isTrial ? date('Y-m-d H:i:s', strtotime('+24 hours')) : date('Y-m-d H:i:s', strtotime('+30 days'));
+    $autoRenew = $isTrial ? 0 : 1;
+    $isTrialInt = $isTrial ? 1 : 0;
     $botDir    = BOTS_DIR . '/' . $slug;
 
     $childBotId = 0;
@@ -259,21 +270,21 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
         if ($existing && $existing['status'] === 'deleted') {
             $upd = db()->prepare(
                 "UPDATE child_bots
-                 SET owner_id = ?, bot_type = ?, bot_username = ?, bot_name = ?, bot_token = ?,
+                 SET owner_id = ?, bot_type = ?, is_trial = ?, bot_username = ?, bot_name = ?, bot_token = ?,
                      slug = ?, db_name = ?, db_user = ?, db_pass = ?, sms_secret = ?,
-                     status = 'active', expires_at = ?, auto_renew = 1, expiry_notified_stage = 0,
+                     status = 'active', expires_at = ?, auto_renew = ?, expiry_notified_stage = 0,
                      quota_remaining = ?, auto_backup_enabled = 1
                  WHERE id = ?"
             );
-            $upd->execute([$ownerId, $botType, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota, (int) $existing['id']]);
+            $upd->execute([$ownerId, $botType, $isTrialInt, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $autoRenew, $freeQuota, (int) $existing['id']]);
             $childBotId = (int) $existing['id'];
         } else {
             $ins = db()->prepare(
                 "INSERT INTO child_bots
-                 (owner_id, bot_type, bot_tg_id, bot_username, bot_name, bot_token, slug, db_name, db_user, db_pass, sms_secret, status, expires_at, quota_remaining)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)"
+                 (owner_id, bot_type, is_trial, bot_tg_id, bot_username, bot_name, bot_token, slug, db_name, db_user, db_pass, sms_secret, status, expires_at, auto_renew, quota_remaining)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)"
             );
-            $ins->execute([$ownerId, $botType, $botTgId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $freeQuota]);
+            $ins->execute([$ownerId, $botType, $isTrialInt, $botTgId, $botUsername, $botName, $botToken, $slug, $dbName, $dbUser, $dbPass, $smsSecret, $expiresAt, $autoRenew, $freeQuota]);
             $childBotId = (int) db()->lastInsertId();
         }
 
@@ -354,6 +365,10 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             )->execute([$childBotId, $ownerId, $freeQuota, $freeQuota]);
         }
 
+        if ($isTrial && $ownerId !== SUPER_ADMIN_ID) {
+            db()->prepare('UPDATE users SET trial_used = 1 WHERE id = ?')->execute([$ownerId]);
+        }
+
         return [
             'ok'            => true,
             'bot_id'        => $childBotId,
@@ -364,6 +379,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             'expires_at'    => $expiresAt,
             'charged_toman' => $monthlyPrice,
             'balance_after' => $balanceAfter,
+            'is_trial'      => $isTrial,
         ];
     } catch (Throwable $e) {
         // Mark failed row as deleted so user can retry cleanly (no wallet was debited!)

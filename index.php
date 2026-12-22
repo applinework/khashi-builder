@@ -167,6 +167,9 @@ function render_home_inline(array $user, bool $isAdmin): array
             ['text' => '📱 ربات‌های من', 'callback_data' => 'my_bots', 'style' => 'primary'],
         ],
         [
+            ['text' => '🧪 ساخت ربات تست ۲۴ ساعته (رایگان)', 'callback_data' => 'start_trial_bot', 'style' => 'success'],
+        ],
+        [
             ['text' => '🖥 خرید و مدیریت پنل نمایندگی', 'callback_data' => 'reseller_hub', 'style' => 'success'],
         ],
         [
@@ -1292,6 +1295,60 @@ if ($callbackQuery) {
         $monthly = (int) setting_get('monthly_price_toman', '550000');
         $deficit = max(0, $monthly - (int) $user['balance']);
         create_wallet_charge_invoice($chatId, $fromId, $deficit > 0 ? $deficit : $monthly, "intent:renew:{$bId}");
+        exit('OK');
+    }
+
+    if ($cbData === 'start_trial_bot') {
+        if (!$isAdmin && (int) ($user['trial_used'] ?? 0) === 1) {
+            tg_edit(
+                $chatId,
+                $msgId,
+                "⚠️ <b>شما قبلاً از تست رایگان ۲۴ ساعته خود استفاده کرده‌اید!</b>\n\n"
+                . "هر کاربر یک بار مجاز به دریافت ربات تست رایگان است.\n"
+                . "برای راه‌اندازی ربات اصلی خود می‌توانید از دکمه زیر اقدام کنید 👇",
+                ['inline_keyboard' => [
+                    [['text' => '🤖 ساخت ربات جدید (اشتراک ماهانه)', 'callback_data' => 'start_create_bot', 'style' => 'success']],
+                    [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+                ]]
+            );
+            exit('OK');
+        }
+        $txt = "🧪 <b>ساخت ربات تست ۲۴ ساعته (کاملاً رایگان)</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "<blockquote>✨ قبل از خرید، ربات خود را <b>۲۴ ساعت رایگان</b> تست کنید!\n"
+            . "• نصب کامل با دیتابیس اختصاصی روی سرور\n"
+            . "• بدون نیاز به شارژ کیف پول (۰ تومان)\n"
+            . "• هر زمان خواستید می‌توانید ربات را <b>ارتقا به ماهانه</b> دهید یا <b>کاملاً حذف کنید</b>.</blockquote>\n\n"
+            . "کدام نوع ربات را می‌خواهید ۲۴ ساعته تست کنید؟ 👇";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🛡 تست ۲۴ ساعته ربات فروش VPN (رایگان)', 'callback_data' => 'trial_type_vpn', 'style' => 'success']],
+                [['text' => '🛒 تست ۲۴ ساعته فروشگاه دیجیتالی (رایگان)', 'callback_data' => 'trial_type_shop', 'style' => 'primary']],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    if ($cbData === 'trial_type_vpn' || $cbData === 'trial_type_shop') {
+        if (!$isAdmin && (int) ($user['trial_used'] ?? 0) === 1) {
+            tg_answer($cbId, 'شما قبلاً از تست ۲۴ ساعته استفاده کرده‌اید.', true);
+            exit('OK');
+        }
+        $bType  = ($cbData === 'trial_type_shop') ? 'shop' : 'vpn';
+        $bLabel = ($bType === 'shop') ? '🛒 فروشگاه دیجیتالی (KashiShop)' : '🛡 فروش VPN (KashiBot)';
+        user_set_step($fromId, 'await_new_bot_token', ['bot_type' => $bType, 'is_trial' => true]);
+        tg_edit(
+            $chatId,
+            $msgId,
+            "🧪 <b>راه‌اندازی تست رایگان ۲۴ ساعته — {$bLabel}</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "۱) وارد @BotFather شوید و یک ربات بسازید (<code>/newbot</code>).\n"
+            . "۲) توکن ربات را دقیقاً همینجا ارسال کنید:\n\n"
+            . "<i>مثال:</i> <code>1234567890:AAFxxxxxxxxxxxxxxxxxxxxxxxxx</code>",
+            ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'back_home', 'style' => 'danger']]]]
+        );
         exit('OK');
     }
 
@@ -3326,42 +3383,65 @@ if ($step === 'await_receipt_photo') {
 
 if ($step === 'await_new_bot_token') {
     $botType = (string) ($stepData['bot_type'] ?? 'vpn');
+    $isTrial = !empty($stepData['is_trial']);
     $typeLbl = ($botType === 'shop') ? '🛒 ربات فروشگاه دیجیتالی (KashiShop)' : '🛡 ربات فروش VPN (KashiBot)';
     user_set_step($fromId, 'none');
     tg_send($chatId, "⏳ در حال بررسی توکن، ساخت دیتابیس اختصاصی و نصب {$typeLbl}... لطفاً چند ثانیه صبر کنید.");
-    $res = provision_child_bot($fromId, $text, $botType);
+    $res = provision_child_bot($fromId, $text, $botType, $isTrial);
     if (!$res['ok']) {
         $kb = !empty($res['no_fund']) ? ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge']]]] : null;
         tg_send($chatId, '❌ ' . h((string) $res['error']), $kb);
         exit('OK');
     }
 
-    $msg = "🎉 <b>ربات اختصاصی شما با موفقیت ساخته و راه‌اندازی شد!</b>\n"
-        . "━━━━━━━━━━━━━━━━━━━━\n"
-        . "🤖 ربات شما: <b>@{$res['bot_username']}</b>\n"
-        . "👑 ادمین اصلی: <code>{$fromId}</code> (وارد ربات شوید و <code>/start</code> بزنید)\n"
-        . "⏳ اعتبار اشتراک: تا <code>{$res['expires_at']}</code> (۳۰ روز)\n"
-        . "💰 هزینه کسرشده: <code>" . fmt_toman((int) ($res['charged_toman'] ?? 0)) . "</code>\n"
-        . "💳 موجودی باقی‌مانده کیف پول: <code>" . fmt_toman((int) ($res['balance_after'] ?? 0)) . "</code>\n"
-        . "━━━━━━━━━━━━━━━━━━━━\n"
-        . "📲 <b>لینک وب‌هوک پیامک بانک (اختصاصی شما):</b>\n<code>{$res['sms_url']}</code>\n\n"
-        . "📱 <b>لینک مینی‌اپ اختصاصی شما:</b>\n<code>{$res['miniapp_url']}</code>\n\n"
-        . "💡 برای فعال شدن تایید خودکار پیامک بانک، یک بسته «سقف تایید خودکار» از دکمه زیر تهیه کنید.";
-    $kb = [
-        'inline_keyboard' => [
-            [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']], 'style' => 'primary']],
-            [
-                ['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => 'bot_sms_guide_' . $res['bot_id'], 'style' => 'success'],
-                ['text' => '🍎 آموزش آیفون (Shortcuts)', 'callback_data' => 'bot_ios_guide_' . $res['bot_id'], 'style' => 'primary'],
+    if ($isTrial) {
+        $msg = "🧪 <b>ربات تست رایگان ۲۴ ساعته شما با موفقیت ساخته شد!</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "🤖 ربات شما: <b>@{$res['bot_username']}</b>\n"
+            . "👑 ادمین اصلی: <code>{$fromId}</code> (وارد ربات شوید و <code>/start</code> بزنید)\n"
+            . "⏳ اعتبار تست: <b>۲۴ ساعت رایگان</b> (تا <code>{$res['expires_at']}</code>)\n"
+            . "💰 هزینه کسرشده: <code>۰ تومان (رایگان)</code>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "💡 اگر از ربات راضی بودید می‌توانید با دکمه زیر آن را به <b>اشتراک ۱ ماهه</b> ارتقا دهید، و اگر نخواستید هر زمان مایل بودید با یک کلیک <b>کاملاً حذفش کنید</b>.";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🔄 ارتقا به اشتراک ۱ ماهه', 'callback_data' => 'bot_renew_' . $res['bot_id'], 'style' => 'success']],
+                [
+                    ['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id'], 'style' => 'primary'],
+                    ['text' => '🗑 حذف کامل ربات تستی', 'callback_data' => 'bot_del_ask_' . $res['bot_id'], 'style' => 'danger'],
+                ],
+                [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
             ],
-            [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => 'bot_quota_' . $res['bot_id'], 'style' => 'success']],
-            [['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id']]],
-        ],
-    ];
+        ];
+    } else {
+        $msg = "🎉 <b>ربات اختصاصی شما با موفقیت ساخته و راه‌اندازی شد!</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "🤖 ربات شما: <b>@{$res['bot_username']}</b>\n"
+            . "👑 ادمین اصلی: <code>{$fromId}</code> (وارد ربات شوید و <code>/start</code> بزنید)\n"
+            . "⏳ اعتبار اشتراک: تا <code>{$res['expires_at']}</code> (۳۰ روز)\n"
+            . "💰 هزینه کسرشده: <code>" . fmt_toman((int) ($res['charged_toman'] ?? 0)) . "</code>\n"
+            . "💳 موجودی باقی‌مانده کیف پول: <code>" . fmt_toman((int) ($res['balance_after'] ?? 0)) . "</code>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "📲 <b>لینک وب‌هوک پیامک بانک (اختصاصی شما):</b>\n<code>{$res['sms_url']}</code>\n\n"
+            . "📱 <b>لینک مینی‌اپ اختصاصی شما:</b>\n<code>{$res['miniapp_url']}</code>\n\n"
+            . "💡 برای فعال شدن تایید خودکار پیامک بانک، یک بسته «سقف تایید خودکار» از دکمه زیر تهیه کنید.";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']], 'style' => 'primary']],
+                [
+                    ['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => 'bot_sms_guide_' . $res['bot_id'], 'style' => 'success'],
+                    ['text' => '🍎 آموزش آیفون (Shortcuts)', 'callback_data' => 'bot_ios_guide_' . $res['bot_id'], 'style' => 'primary'],
+                ],
+                [['text' => '📦 خرید بسته سقف تایید خودکار', 'callback_data' => 'bot_quota_' . $res['bot_id'], 'style' => 'success']],
+                [['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id']]],
+            ],
+        ];
+    }
     tg_send($chatId, $msg, $kb);
 
     if (SUPER_ADMIN_ID > 0 && $fromId !== SUPER_ADMIN_ID) {
-        tg_send(SUPER_ADMIN_ID, "🆕 <b>ربات جدید در ربات‌ساز ساخته شد!</b>\n🤖 @{$res['bot_username']}\n👤 مالک: <code>{$fromId}</code>");
+        $tag = $isTrial ? '🧪 ربات تست ۲۴ ساعته جدید' : '🆕 ربات جدید در ربات‌ساز';
+        tg_send(SUPER_ADMIN_ID, "<b>{$tag} ساخته شد!</b>\n🤖 @{$res['bot_username']}\n👤 مالک: <code>{$fromId}</code>");
     }
     exit('OK');
 }

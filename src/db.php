@@ -83,6 +83,14 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
         if (!$gbCol) {
             $pdo->exec("ALTER TABLE `reseller_plans` ADD COLUMN `traffic_gb` INT UNSIGNED NOT NULL DEFAULT 0 AFTER `role_id`");
         }
+        $trUserCol = $pdo->query("SHOW COLUMNS FROM `users` LIKE 'trial_used'")->fetch();
+        if (!$trUserCol) {
+            $pdo->exec("ALTER TABLE `users` ADD COLUMN `trial_used` TINYINT(1) NOT NULL DEFAULT 0 AFTER `is_banned`");
+        }
+        $trBotCol = $pdo->query("SHOW COLUMNS FROM `child_bots` LIKE 'is_trial'")->fetch();
+        if (!$trBotCol) {
+            $pdo->exec("ALTER TABLE `child_bots` ADD COLUMN `is_trial` TINYINT(1) NOT NULL DEFAULT 0 AFTER `bot_type`");
+        }
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }
