@@ -64,6 +64,23 @@ try {
 
         // Expired!
         if ($remSec <= 0) {
+            // Trial bots that were NOT upgraded to a monthly plan are completely wiped (files + DB + webhook)
+            if ((int) ($bot['is_trial'] ?? 0) === 1) {
+                $botUsername = (string) $bot['bot_username'];
+                delete_child_bot($bot);
+                tg_send(
+                    $ownerId,
+                    "⌛ <b>مهلت تست ۲۴ ساعته ربات @{$botUsername} به پایان رسید!</b>\n\n"
+                    . "چون اشتراک ماهانه فعال نشد، ربات تستی و دیتابیس آن به‌صورت خودکار به‌طور کامل حذف شدند.\n"
+                    . "هر زمان مایل بودید می‌توانید ربات اصلی خود را با اشتراک ماهانه راه‌اندازی کنید 👇",
+                    ['inline_keyboard' => [
+                        [['text' => '🤖 ساخت ربات اصلی (اشتراک ماهانه)', 'callback_data' => 'start_create_bot', 'style' => 'success']],
+                        [['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+                    ]]
+                );
+                continue;
+            }
+
             if ((int) $bot['auto_renew'] === 1 && $monthlyPrice > 0) {
                 $debit = wallet_debit($ownerId, $monthlyPrice, 'bot_renew', "تمدید خودکار ۱ ماهه ربات @{$bot['bot_username']}", $botId);
                 if ($debit['ok']) {

@@ -1641,7 +1641,7 @@ if ($callbackQuery) {
 
         $baseTs = max(time(), strtotime((string) $bot['expires_at']));
         $newExp = date('Y-m-d H:i:s', $baseTs + (30 * 86400));
-        db()->prepare("UPDATE child_bots SET expires_at = ?, expiry_notified_stage = 0 WHERE id = ?")->execute([$newExp, $botId]);
+        db()->prepare("UPDATE child_bots SET expires_at = ?, is_trial = 0, auto_renew = 1, expiry_notified_stage = 0 WHERE id = ?")->execute([$newExp, $botId]);
         if ($bot['status'] !== 'active') {
             resume_child_bot($bot);
         }
