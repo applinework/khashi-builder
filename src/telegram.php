@@ -286,8 +286,30 @@ function tg_call(string $method, array $params = [], int $timeout = 15): array
     return tg_call_with_token(BOT_TOKEN, $method, $params, $timeout);
 }
 
+function tg_default_home_markup_if_needed(string $text, ?array $replyMarkup): ?array
+{
+    if ($replyMarkup !== null) {
+        return $replyMarkup;
+    }
+    $t = trim($text);
+    if (
+        $t === ''
+        || $t === '✨'
+        || str_starts_with($t, '⏳')
+        || str_starts_with($t, '🚀 <b>در حال نصب')
+    ) {
+        return null;
+    }
+    return [
+        'inline_keyboard' => [
+            [['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+        ],
+    ];
+}
+
 function tg_send(int|string $chatId, string $text, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
 {
+    $replyMarkup = tg_default_home_markup_if_needed($text, $replyMarkup);
     if (strtoupper($parseMode) === 'HTML') {
         $text = apply_premium_emojis_html($text);
     }
@@ -305,6 +327,7 @@ function tg_send(int|string $chatId, string $text, ?array $replyMarkup = null, s
 
 function tg_edit(int|string $chatId, int $messageId, string $text, ?array $replyMarkup = null, string $parseMode = 'HTML'): array
 {
+    $replyMarkup = tg_default_home_markup_if_needed($text, $replyMarkup);
     if (strtoupper($parseMode) === 'HTML') {
         $text = apply_premium_emojis_html($text);
     }

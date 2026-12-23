@@ -1066,7 +1066,7 @@ function send_my_bots_list(int $chatId, int $userId, ?int $editMsgId = null): vo
     }
 }
 
-function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount, string $intentTag = ''): void
+function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount, string $intentTag = '', ?int $editMsgId = null): void
 {
     $minCharge = (int) setting_get('min_charge_toman', '50000');
     if ($baseAmount < $minCharge) {
@@ -1076,7 +1076,11 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount,
     $cardNumber = trim(setting_get('card_number', ''));
     $cardHolder = trim(setting_get('card_holder', ''));
     if ($cardNumber === '') {
-        tg_send($chatId, '⚠️ شماره کارت پرداخت هنوز توسط ادمین کل تنظیم نشده است.');
+        if ($editMsgId) {
+            tg_edit($chatId, $editMsgId, '⚠️ شماره کارت پرداخت هنوز توسط ادمین کل تنظیم نشده است.');
+        } else {
+            tg_send($chatId, '⚠️ شماره کارت پرداخت هنوز توسط ادمین کل تنظیم نشده است.');
+        }
         return;
     }
 
@@ -1118,7 +1122,11 @@ function create_wallet_charge_invoice(int $chatId, int $userId, int $baseAmount,
             ],
         ],
     ];
-    tg_send($chatId, $txt, $kb);
+    if ($editMsgId) {
+        tg_edit($chatId, $editMsgId, $txt, $kb);
+    } else {
+        tg_send($chatId, $txt, $kb);
+    }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1900,10 +1908,13 @@ if ($callbackQuery) {
         if (!$bot) {
             exit('OK');
         }
-        tg_send($chatId, "⏳ در حال گرفتن بکاپ از دیتابیس ربات @{$bot['bot_username']}...");
+        tg_edit($chatId, $msgId, "⏳ در حال گرفتن بکاپ از دیتابیس ربات @{$bot['bot_username']}...");
         $res = backup_child_bot($bot, true);
         if (!$res['ok']) {
-            tg_send($chatId, '❌ خطا در بکاپ‌گیری: ' . h((string) $res['error']));
+            tg_edit($chatId, $msgId, '❌ خطا در بکاپ‌گیری: ' . h((string) $res['error']));
+        } else {
+            $view = render_bot_detail($bot);
+            tg_edit($chatId, $msgId, "✅ بکاپ ربات @{$bot['bot_username']} ارسال شد.\n\n" . $view['text'], $view['kb']);
         }
         exit('OK');
     }
