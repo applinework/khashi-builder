@@ -223,6 +223,7 @@ function render_admin_panel(?string $notice = null): array
             ],
             [
                 ['text' => '🖥 مدیریت فروش پنل نمایندگی', 'callback_data' => 'adm_reseller_hub', 'style' => 'success'],
+                ['text' => '👑 مدیریت توکن‌های پریمیوم', 'callback_data' => 'adm_prem_list', 'style' => 'primary'],
             ],
             [
                 ['text' => '🗄 بکاپ کلی از همه ربات‌ها', 'callback_data' => 'adm_full_backup', 'style' => 'success'],
@@ -498,6 +499,105 @@ function render_admin_user_control(int $targetUserId, ?string $notice = null): a
         ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
     ];
 
+    return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
+}
+
+function render_admin_premium_tokens_list(?string $notice = null): array
+{
+    $reqs = db()->query(
+        "SELECT p.*, u.username AS owner_uname
+         FROM premium_bot_requests p
+         LEFT JOIN users u ON u.id = p.user_id
+         ORDER BY p.id DESC LIMIT 30"
+    )->fetchAll();
+
+    $premPrice = (int) setting_get('premium_bot_price_toman', '0');
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+    $txt = $prefix
+        . "👑 <b>مدیریت توکن‌های پریمیوم ساخته‌شده</b> (" . count($reqs) . " مورد)\n"
+        . "💰 تعرفه فعلی سفارش ربات پریمیوم: <code>" . ($premPrice > 0 ? fmt_toman($premPrice) : 'رایگان (۰ تومان)') . "</code>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n";
+    if (empty($reqs)) {
+        $txt .= "هنوز هیچ درخواست یا توکن پریمیومی ثبت نشده است.";
+    } else {
+        $txt .= "روی هر مورد بزنید تا مشاهده، غیرفعال یا حذف کنید 👇";
+    }
+
+    $rows = [];
+    $rows[] = [['text' => '💰 تغییر تعرفه ربات پریمیوم', 'callback_data' => 'adm_prem_set_price', 'style' => 'success']];
+    foreach ($reqs as $r) {
+        $st = match ((string) $r['status']) {
+            'completed' => '🟢',
+            'pending'   => '🟡',
+            'disabled'  => '⏸',
+            default     => '❌',
+        };
+        $oTag = !empty($r['owner_uname']) ? '@' . $r['owner_uname'] : $r['user_id'];
+        $rows[] = [[
+            'text'          => "{$st} @{$r['requested_username']} • {$oTag}",
+            'callback_data' => 'adm_prem_view_' . $r['id'],
+            'style'         => $r['status'] === 'completed' ? 'success' : ($r['status'] === 'pending' ? 'primary' : 'danger'),
+        ]];
+    }
+    $rows[] = [
+        ['text' => '🔙 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
+        ['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary'],
+    ];
+    return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
+}
+
+function render_admin_premium_token_detail(int $reqId, ?string $notice = null): array
+{
+    $stmt = db()->prepare(
+        "SELECT p.*, u.username AS owner_uname, u.first_name AS owner_fname
+         FROM premium_bot_requests p
+         LEFT JOIN users u ON u.id = p.user_id
+         WHERE p.id = ? LIMIT 1"
+    );
+    $stmt->execute([$reqId]);
+    $r = $stmt->fetch();
+    if (!$r) {
+        return render_admin_premium_tokens_list('❌ موردی یافت نشد.');
+    }
+
+    $stLabel = match ((string) $r['status']) {
+        'completed' => '🟢 فعال (ارسال‌شده)',
+        'pending'   => '🟡 در انتظار توکن',
+        'disabled'  => '⏸ غیرفعال‌شده',
+        default     => '❌ ردشده',
+    };
+    $oTag = !empty($r['owner_uname']) ? '@' . h((string) $r['owner_uname']) : h((string) ($r['owner_fname'] ?: 'کاربر'));
+    $tokShow = !empty($r['bot_token']) ? '<code>' . h((string) $r['bot_token']) . '</code>' : '<i>ثبت نشده</i>';
+
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+    $txt = $prefix
+        . "👑 <b>مدیریت توکن پریمیوم #{$reqId}</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "🤖 آیدی ربات: <b>@" . h((string) $r['requested_username']) . "</b>\n"
+        . "👤 کاربر: {$oTag} (<code>{$r['user_id']}</code>)\n"
+        . "📌 وضعیت: <b>{$stLabel}</b>\n"
+        . "🔑 توکن: {$tokShow}\n"
+        . "📅 تاریخ: <code>{$r['created_at']}</code>";
+
+    $rows = [];
+    if (!empty($r['bot_token'])) {
+        $rows[] = [['text' => '📋 کپی توکن', 'copy_text' => ['text' => (string) $r['bot_token']], 'style' => 'primary']];
+        $isDis = $r['status'] === 'disabled';
+        $rows[] = [
+            ['text' => $isDis ? '▶️ فعال‌سازی مجدد توکن' : '⏸ غیرفعال کردن توکن', 'callback_data' => "adm_prem_toggle_{$reqId}", 'style' => $isDis ? 'success' : 'danger'],
+            ['text' => '🔑 تغییر توکن', 'callback_data' => "adm_prem_send_{$reqId}", 'style' => 'primary'],
+        ];
+    } else {
+        $rows[] = [
+            ['text' => '🔑 ثبت و ارسال توکن', 'callback_data' => "adm_prem_send_{$reqId}", 'style' => 'success'],
+            ['text' => '❌ رد درخواست', 'callback_data' => "adm_prem_reject_{$reqId}", 'style' => 'danger'],
+        ];
+    }
+    $rows[] = [['text' => '🗑 حذف کامل توکن و رکورد', 'callback_data' => "adm_prem_del_{$reqId}", 'style' => 'danger']];
+    $rows[] = [
+        ['text' => '🔙 لیست توکن‌ها', 'callback_data' => 'adm_prem_list', 'style' => 'primary'],
+        ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
+    ];
     return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
 }
 
@@ -1404,9 +1504,14 @@ if ($callbackQuery) {
     }
 
     if ($cbData === 'req_premium_bot') {
+        $premPrice = (int) setting_get('premium_bot_price_toman', '0');
+        $priceLine = $premPrice > 0
+            ? "💰 هزینه ساخت ربات پریمیوم: <code>" . fmt_toman($premPrice) . "</code>\n💳 موجودی فعلی شما: <code>" . fmt_toman((int) $user['balance']) . "</code>\n\n"
+            : "💰 هزینه ساخت: <b>رایگان</b>\n\n";
         user_set_step($fromId, 'await_prem_bot_username');
         $txt = "👑 <b>سفارش ساخت ربات پریمیوم (با ایموجی‌های متحرک)</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . $priceLine
             . "<blockquote>⚠️ <b>نکته بسیار مهم قبل از ارسال:</b>\n"
             . "• ابتدا در تلگرام مطمئن شوید <b>آیدی (Username)</b> که برای ربات انتخاب می‌کنید قبلاً به نام کس دیگری ثبت نشده باشد.\n"
             . "• آیدی ربات حتماً باید به <code>bot</code> ختم شود (مثلاً: <code>MyShopBot</code> یا <code>my_vpn_bot</code>).</blockquote>\n\n"
@@ -2269,6 +2374,79 @@ if ($callbackQuery) {
 
     // ── Super Admin Callbacks ──
     if ($isAdmin) {
+        if ($cbData === 'adm_prem_set_price') {
+            user_set_step($fromId, 'adm_await_prem_price');
+            $cur = (int) setting_get('premium_bot_price_toman', '0');
+            tg_edit(
+                $chatId,
+                $msgId,
+                "💰 <b>تنظیم تعرفه سفارش ربات پریمیوم</b>\n\nتعرفه فعلی: <code>" . fmt_toman($cur) . "</code>\nمبلغ جدید به <b>تومان</b> را ارسال کنید (برای رایگان <code>0</code> بفرستید):",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_prem_list', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if ($cbData === 'adm_prem_list') {
+            $v = render_admin_premium_tokens_list();
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_prem_view_(\d+)$/', $cbData, $m)) {
+            $v = render_admin_premium_token_detail((int) $m[1]);
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_prem_toggle_(\d+)$/', $cbData, $m)) {
+            $reqId = (int) $m[1];
+            $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
+            $rStmt->execute([$reqId]);
+            $req = $rStmt->fetch();
+            if ($req && !empty($req['bot_token'])) {
+                $tok = (string) $req['bot_token'];
+                if ($req['status'] !== 'disabled') {
+                    tg_call_with_token($tok, 'deleteWebhook', ['drop_pending_updates' => true]);
+                    $cbStmt = db()->prepare("SELECT * FROM child_bots WHERE bot_token = ? AND status = 'active' LIMIT 1");
+                    $cbStmt->execute([$tok]);
+                    if ($cb = $cbStmt->fetch()) {
+                        suspend_child_bot($cb, 'suspended');
+                    }
+                    db()->prepare("UPDATE premium_bot_requests SET status = 'disabled' WHERE id = ?")->execute([$reqId]);
+                    @tg_send((int) $req['user_id'], "⏸ ربات پریمیوم <b>@{$req['requested_username']}</b> توسط مدیریت موقتاً غیرفعال شد.");
+                    $note = '⏸ توکن غیرفعال و وب‌هوک آن قطع شد.';
+                } else {
+                    $cbStmt = db()->prepare("SELECT * FROM child_bots WHERE bot_token = ? AND status = 'suspended' LIMIT 1");
+                    $cbStmt->execute([$tok]);
+                    if ($cb = $cbStmt->fetch()) {
+                        resume_child_bot($cb);
+                    }
+                    db()->prepare("UPDATE premium_bot_requests SET status = 'completed' WHERE id = ?")->execute([$reqId]);
+                    @tg_send((int) $req['user_id'], "▶️ ربات پریمیوم <b>@{$req['requested_username']}</b> توسط مدیریت مجدداً فعال شد.");
+                    $note = '▶️ توکن مجدداً فعال شد.';
+                }
+                $v = render_admin_premium_token_detail($reqId, $note);
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_prem_del_(\d+)$/', $cbData, $m)) {
+            $reqId = (int) $m[1];
+            $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
+            $rStmt->execute([$reqId]);
+            $req = $rStmt->fetch();
+            if ($req) {
+                if (!empty($req['bot_token'])) {
+                    tg_call_with_token((string) $req['bot_token'], 'deleteWebhook', ['drop_pending_updates' => true]);
+                }
+                db()->prepare('DELETE FROM premium_bot_requests WHERE id = ?')->execute([$reqId]);
+                $v = render_admin_premium_tokens_list("🗑 توکن و رکورد <b>@{$req['requested_username']}</b> به‌طور کامل حذف شد.");
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
         if (preg_match('/^adm_prem_send_(\d+)$/', $cbData, $m)) {
             $reqId = (int) $m[1];
             $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
@@ -2298,10 +2476,17 @@ if ($callbackQuery) {
             $rStmt->execute([$reqId]);
             $req = $rStmt->fetch();
             if ($req) {
+                $wasPending = $req['status'] === 'pending';
+                $paidAmt    = (int) ($req['paid_amount'] ?? 0);
                 db()->prepare("UPDATE premium_bot_requests SET status = 'rejected' WHERE id = ?")->execute([$reqId]);
+                $refundNote = '';
+                if ($wasPending && $paidAmt > 0) {
+                    wallet_credit((int) $req['user_id'], $paidAmt, 'premium_bot_refund', "برگشت وجه رد درخواست ربات پریمیوم @{$req['requested_username']}");
+                    $refundNote = "\n💰 مبلغ <code>" . fmt_toman($paidAmt) . "</code> به کیف پول شما برگشت داده شد.";
+                }
                 @tg_send(
                     (int) $req['user_id'],
-                    "❌ <b>درخواست ساخت ربات پریمیوم <code>@{$req['requested_username']}</code> تایید نشد.</b>\n\n"
+                    "❌ <b>درخواست ساخت ربات پریمیوم <code>@{$req['requested_username']}</code> تایید نشد.</b>{$refundNote}\n\n"
                     . "احتمالاً این آیدی قبلاً در تلگرام ثبت شده یا امکان ساخت آن وجود نداشت.\n"
                     . "می‌توانید با آیدی دیگری دوباره درخواست ثبت کنید 👇",
                     ['inline_keyboard' => [[['text' => '👑 ثبت مجدد درخواست با آیدی دیگر', 'callback_data' => 'req_premium_bot', 'style' => 'primary']]]]
@@ -3560,16 +3745,43 @@ if ($step === 'await_prem_bot_username') {
         exit('OK');
     }
 
+    $premPrice = (int) setting_get('premium_bot_price_toman', '0');
+    $paidAmt   = 0;
+    if ($premPrice > 0 && !$isAdmin) {
+        $debit = wallet_debit($fromId, $premPrice, 'premium_bot_order', "سفارش ساخت ربات پریمیوم @{$rawUname}");
+        if (!$debit['ok']) {
+            $deficit = $premPrice - (int) $debit['balance'];
+            user_set_step($fromId, 'none');
+            tg_send(
+                $chatId,
+                "⚠️ <b>موجودی کیف پول شما برای سفارش ربات پریمیوم کافی نیست!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "💰 هزینه ساخت ربات پریمیوم: <code>" . fmt_toman($premPrice) . "</code>\n"
+                . "💳 موجودی فعلی شما: <code>" . fmt_toman($debit['balance']) . "</code>\n"
+                . "📉 مبلغ مورد نیاز: <code>" . fmt_toman($deficit) . "</code>\n\n"
+                . "لطفاً ابتدا حساب خود را شارژ کرده و سپس دوباره اقدام کنید 👇",
+                ['inline_keyboard' => [
+                    [['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success']],
+                    [['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+                ]]
+            );
+            exit('OK');
+        }
+        $paidAmt = $premPrice;
+    }
+
     user_set_step($fromId, 'none');
-    $ins = db()->prepare("INSERT INTO premium_bot_requests (user_id, requested_username, status) VALUES (?, ?, 'pending')");
-    $ins->execute([$fromId, $rawUname]);
+    $ins = db()->prepare("INSERT INTO premium_bot_requests (user_id, requested_username, paid_amount, status) VALUES (?, ?, ?, 'pending')");
+    $ins->execute([$fromId, $rawUname, $paidAmt]);
     $reqId = (int) db()->lastInsertId();
 
+    $paidLine = $paidAmt > 0 ? "💰 مبلغ کسرشده از کیف پول: <code>" . fmt_toman($paidAmt) . "</code>\n" : '';
     tg_send(
         $chatId,
         "✅ <b>درخواست ساخت ربات پریمیوم شما با موفقیت ثبت شد!</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "🤖 آیدی درخواستی: <code>@{$rawUname}</code>\n"
+        . $paidLine
         . "🔖 شماره پیگیری: <code>#{$reqId}</code>\n\n"
         . "⏳ درخواست شما برای مدیریت ارسال شد. به محض ساخته شدن ربات، <b>توکن اختصاصی آن همینجا برای شما ارسال می‌شود</b>.",
         ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']]]]
@@ -3782,6 +3994,15 @@ if ($isAdmin) {
             ['text' => '🔙 لیست کاربران', 'callback_data' => 'adm_users_page_0', 'style' => 'primary'],
         ];
         tg_send($chatId, "🔎 <b>نتایج جستجو برای:</b> <code>" . h($q) . "</code> (" . count($matches) . " مورد)", ['inline_keyboard' => $rows]);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_prem_price') {
+        $p = (int) preg_replace('/[^0-9]/', '', normalize_digits($text));
+        user_set_step($fromId, 'none');
+        setting_set('premium_bot_price_toman', (string) max(0, $p));
+        $v = render_admin_premium_tokens_list('✅ تعرفه سفارش ربات پریمیوم به <code>' . ($p > 0 ? fmt_toman($p) : 'رایگان (۰ تومان)') . '</code> تغییر یافت.');
+        tg_send($chatId, $v['text'], $v['kb']);
         exit('OK');
     }
 

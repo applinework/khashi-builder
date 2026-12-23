@@ -43,6 +43,7 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
         $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_url', '')");
         $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_token', '')");
         $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('reseller_panel_enabled', '1')");
+        $pdo->exec("INSERT IGNORE INTO `settings` (`k`, `v`) VALUES ('premium_bot_price_toman', '0')");
 
         $pdo->exec("
             CREATE TABLE IF NOT EXISTS `reseller_plans` (
@@ -97,13 +98,21 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
                 `user_id` BIGINT NOT NULL,
                 `requested_username` VARCHAR(100) NOT NULL,
                 `bot_token` VARCHAR(150) NULL,
-                `status` ENUM('pending','completed','rejected') NOT NULL DEFAULT 'pending',
+                `status` ENUM('pending','completed','disabled','rejected') NOT NULL DEFAULT 'pending',
                 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (`id`),
                 KEY `idx_pbr_user` (`user_id`),
                 KEY `idx_pbr_status` (`status`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         ");
+        $pbrStatusCol = $pdo->query("SHOW COLUMNS FROM `premium_bot_requests` LIKE 'status'")->fetch();
+        if ($pbrStatusCol && !str_contains((string) ($pbrStatusCol['Type'] ?? ''), 'disabled')) {
+            $pdo->exec("ALTER TABLE `premium_bot_requests` MODIFY COLUMN `status` ENUM('pending','completed','disabled','rejected') NOT NULL DEFAULT 'pending'");
+        }
+        $pbrPaidCol = $pdo->query("SHOW COLUMNS FROM `premium_bot_requests` LIKE 'paid_amount'")->fetch();
+        if (!$pbrPaidCol) {
+            $pdo->exec("ALTER TABLE `premium_bot_requests` ADD COLUMN `paid_amount` BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER `bot_token`");
+        }
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }
