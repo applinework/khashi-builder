@@ -174,8 +174,18 @@ PHP;
     }
 }
 
-function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn', bool $isTrial = false): array
+function provision_child_bot(int $ownerId, string $botToken, string $botType = 'vpn', bool $isTrial = false, ?callable $onProgress = null): array
 {
+    $report = static function (int $pct, string $label) use ($onProgress): void {
+        if ($onProgress !== null) {
+            try {
+                $onProgress($pct, $label);
+            } catch (Throwable $e) {
+                // ignore progress UI errors
+            }
+        }
+    };
+    $report(15, '⚡️ در حال اعتبارسنجی توکن در تلگرام...');
     $botType  = ($botType === 'shop') ? 'shop' : 'vpn';
     $botToken = trim($botToken);
     if (!is_valid_bot_token_format($botToken)) {
@@ -258,6 +268,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
     $childBotId = 0;
 
     try {
+        $report(35, '🗄 در حال ساخت دیتابیس اختصاصی و کلیدهای امنیتی...');
         // 3. Create isolated MySQL database & user
         $adminPdo = db_admin();
         $adminPdo->exec("CREATE DATABASE IF NOT EXISTS `{$dbName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
@@ -288,6 +299,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             $childBotId = (int) db()->lastInsertId();
         }
 
+        $report(65, '📦 در حال کپی هسته ربات و پیکربندی فایل‌ها...');
         // 5. Copy template & write config + bridge + quota webhook
         if (is_dir($botDir)) {
             rrmdir_safe($botDir);
@@ -334,6 +346,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             $cfgStmt->execute(['miniapp_title', $botName]);
         }
 
+        $report(90, '🔗 در حال راه‌اندازی جداول و اتصال وب‌هوک...');
         // 8. Deduct monthly fee from wallet ONLY AFTER bot is completely built & installed
         $balanceAfter = (int) (user_get($ownerId)['balance'] ?? 0);
         if ($monthlyPrice > 0) {
@@ -369,6 +382,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             db()->prepare('UPDATE users SET trial_used = 1 WHERE id = ?')->execute([$ownerId]);
         }
 
+        $report(100, '✅ نصب و راه‌اندازی با موفقیت کامل شد!');
         return [
             'ok'            => true,
             'bot_id'        => $childBotId,

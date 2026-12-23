@@ -91,6 +91,19 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
         if (!$trBotCol) {
             $pdo->exec("ALTER TABLE `child_bots` ADD COLUMN `is_trial` TINYINT(1) NOT NULL DEFAULT 0 AFTER `bot_type`");
         }
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS `premium_bot_requests` (
+                `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+                `user_id` BIGINT NOT NULL,
+                `requested_username` VARCHAR(100) NOT NULL,
+                `bot_token` VARCHAR(150) NULL,
+                `status` ENUM('pending','completed','rejected') NOT NULL DEFAULT 'pending',
+                `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (`id`),
+                KEY `idx_pbr_user` (`user_id`),
+                KEY `idx_pbr_status` (`status`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        ");
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }

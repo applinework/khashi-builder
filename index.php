@@ -168,6 +168,7 @@ function render_home_inline(array $user, bool $isAdmin): array
         ],
         [
             ['text' => '🧪 ساخت ربات تست ۲۴ ساعته (رایگان)', 'callback_data' => 'start_trial_bot', 'style' => 'success'],
+            ['text' => '👑 سفارش ربات پریمیوم', 'callback_data' => 'req_premium_bot', 'style' => 'primary'],
         ],
         [
             ['text' => '🖥 خرید و مدیریت پنل نمایندگی', 'callback_data' => 'reseller_hub', 'style' => 'success'],
@@ -1309,8 +1310,20 @@ if ($callbackQuery) {
         }
         $typeLbl = ($botType === 'shop') ? '🛒 ربات فروشگاه دیجیتالی (KashiShop)' : '🛡 ربات فروش VPN (KashiBot)';
         user_set_step($fromId, 'none');
-        tg_edit($chatId, $msgId, "⏳ <b>در حال ساخت دیتابیس اختصاصی و نصب {$typeLbl}...</b>\nلطفاً چند ثانیه صبر کنید.");
-        $res = provision_child_bot($fromId, $pendingTok, $botType, $isTrial);
+
+        $renderProgress = static function (int $pct, string $stageLabel) use ($chatId, $msgId, $typeLbl): void {
+            $filled = (int) round(max(0, min(100, $pct)) / 10);
+            $empty  = 10 - $filled;
+            $bar    = str_repeat('🟩', $filled) . str_repeat('⬜', $empty);
+            $txt    = "🚀 <b>در حال نصب و راه‌اندازی {$typeLbl}</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n\n"
+                . "<code>{$bar}</code>  <b>{$pct}%</b>\n\n"
+                . "<blockquote>{$stageLabel}</blockquote>";
+            tg_edit($chatId, $msgId, $txt);
+        };
+
+        $renderProgress(5, '⚡️ آماده‌سازی سرور و شروع فرآیند نصب...');
+        $res = provision_child_bot($fromId, $pendingTok, $botType, $isTrial, $renderProgress);
         if (!$res['ok']) {
             $kb = !empty($res['no_fund'])
                 ? ['inline_keyboard' => [[['text' => '💳 شارژ کیف پول', 'callback_data' => 'wallet_charge', 'style' => 'success']]]]
@@ -1387,6 +1400,24 @@ if ($callbackQuery) {
             ];
         }
         tg_edit($chatId, $msgId, $msg, $kb);
+        exit('OK');
+    }
+
+    if ($cbData === 'req_premium_bot') {
+        user_set_step($fromId, 'await_prem_bot_username');
+        $txt = "👑 <b>سفارش ساخت ربات پریمیوم (با ایموجی‌های متحرک)</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "<blockquote>⚠️ <b>نکته بسیار مهم قبل از ارسال:</b>\n"
+            . "• ابتدا در تلگرام مطمئن شوید <b>آیدی (Username)</b> که برای ربات انتخاب می‌کنید قبلاً به نام کس دیگری ثبت نشده باشد.\n"
+            . "• آیدی ربات حتماً باید به <code>bot</code> ختم شود (مثلاً: <code>MyShopBot</code> یا <code>my_vpn_bot</code>).</blockquote>\n\n"
+            . "✨ پس از ثبت درخواست، مدیریت ربات پریمیوم را برایتان ساخته و <b>توکن آن را همینجا ارسال می‌کند</b> (می‌توانید توکن را هم در ربات‌ساز ما و هم هر جای دیگری استفاده کنید).\n\n"
+            . "👇 لطفاً آیدی دلخواه ربات خود را ارسال کنید:";
+        tg_edit(
+            $chatId,
+            $msgId,
+            $txt,
+            ['inline_keyboard' => [[['text' => '❌ انصراف و بازگشت', 'callback_data' => 'back_home', 'style' => 'danger']]]]
+        );
         exit('OK');
     }
 
@@ -2238,6 +2269,48 @@ if ($callbackQuery) {
 
     // ── Super Admin Callbacks ──
     if ($isAdmin) {
+        if (preg_match('/^adm_prem_send_(\d+)$/', $cbData, $m)) {
+            $reqId = (int) $m[1];
+            $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
+            $rStmt->execute([$reqId]);
+            $req = $rStmt->fetch();
+            if (!$req) {
+                tg_answer($cbId, 'درخواست یافت نشد.', true);
+                exit('OK');
+            }
+            user_set_step($fromId, 'adm_await_prem_token', ['req_id' => $reqId]);
+            tg_edit(
+                $chatId,
+                $msgId,
+                "🔑 <b>ارسال توکن ربات پریمیوم (درخواست #{$reqId})</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "🤖 آیدی درخواستی: <code>@{$req['requested_username']}</code>\n"
+                . "👤 کاربر: <code>{$req['user_id']}</code>\n\n"
+                . "توکن ربات ساخته‌شده در @BotFather را همینجا ارسال کنید تا بلافاصله برای کاربر فرستاده شود:",
+                ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]
+            );
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_prem_reject_(\d+)$/', $cbData, $m)) {
+            $reqId = (int) $m[1];
+            $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
+            $rStmt->execute([$reqId]);
+            $req = $rStmt->fetch();
+            if ($req) {
+                db()->prepare("UPDATE premium_bot_requests SET status = 'rejected' WHERE id = ?")->execute([$reqId]);
+                @tg_send(
+                    (int) $req['user_id'],
+                    "❌ <b>درخواست ساخت ربات پریمیوم <code>@{$req['requested_username']}</code> تایید نشد.</b>\n\n"
+                    . "احتمالاً این آیدی قبلاً در تلگرام ثبت شده یا امکان ساخت آن وجود نداشت.\n"
+                    . "می‌توانید با آیدی دیگری دوباره درخواست ثبت کنید 👇",
+                    ['inline_keyboard' => [[['text' => '👑 ثبت مجدد درخواست با آیدی دیگر', 'callback_data' => 'req_premium_bot', 'style' => 'primary']]]]
+                );
+                tg_edit($chatId, $msgId, "❌ درخواست #{$reqId} (<code>@{$req['requested_username']}</code>) رد شد و به کاربر اطلاع داده شد.");
+            }
+            exit('OK');
+        }
+
         if ($cbData === 'adm_reseller_hub') {
             $v = render_admin_reseller_hub();
             tg_edit($chatId, $msgId, $v['text'], $v['kb']);
@@ -3473,6 +3546,54 @@ if ($step === 'await_receipt_photo') {
     exit('OK');
 }
 
+if ($step === 'await_prem_bot_username') {
+    $rawUname = ltrim(trim($text), '@');
+    if (!preg_match('/^[A-Za-z][A-Za-z0-9_]{3,30}bot$/i', $rawUname)) {
+        tg_send(
+            $chatId,
+            "❌ <b>فرمت آیدی ربات معتبر نیست!</b>\n\n"
+            . "• باید با حروف انگلیسی شروع شود، فقط شامل حروف انگلیسی، عدد و <code>_</code> باشد و حتماً به <code>bot</code> ختم شود.\n"
+            . "مثال: <code>KhashiVpnBot</code>\n\n"
+            . "لطفاً دوباره ارسال کنید:",
+            ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'back_home', 'style' => 'danger']]]]
+        );
+        exit('OK');
+    }
+
+    user_set_step($fromId, 'none');
+    $ins = db()->prepare("INSERT INTO premium_bot_requests (user_id, requested_username, status) VALUES (?, ?, 'pending')");
+    $ins->execute([$fromId, $rawUname]);
+    $reqId = (int) db()->lastInsertId();
+
+    tg_send(
+        $chatId,
+        "✅ <b>درخواست ساخت ربات پریمیوم شما با موفقیت ثبت شد!</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "🤖 آیدی درخواستی: <code>@{$rawUname}</code>\n"
+        . "🔖 شماره پیگیری: <code>#{$reqId}</code>\n\n"
+        . "⏳ درخواست شما برای مدیریت ارسال شد. به محض ساخته شدن ربات، <b>توکن اختصاصی آن همینجا برای شما ارسال می‌شود</b>.",
+        ['inline_keyboard' => [[['text' => '🏠 بازگشت به صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']]]]
+    );
+
+    if (SUPER_ADMIN_ID > 0) {
+        $uTag = !empty($user['username']) ? '@' . h((string) $user['username']) : 'بدون یوزرنیم';
+        $uName = h((string) ($user['first_name'] ?: 'کاربر'));
+        tg_send(
+            SUPER_ADMIN_ID,
+            "👑 <b>درخواست جدید ساخت ربات پریمیوم (#{$reqId})</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
+            . "👤 کاربر: <b>{$uName}</b> ({$uTag} • <code>{$fromId}</code>)\n"
+            . "🤖 آیدی درخواستی ربات: <code>@{$rawUname}</code>\n\n"
+            . "پس از ساخت ربات در @BotFather، روی دکمه زیر بزنید و توکن را ارسال کنید 👇",
+            ['inline_keyboard' => [
+                [['text' => '🔑 ثبت و ارسال توکن برای کاربر', 'callback_data' => "adm_prem_send_{$reqId}", 'style' => 'success']],
+                [['text' => '❌ رد درخواست', 'callback_data' => "adm_prem_reject_{$reqId}", 'style' => 'danger']],
+            ]]
+        );
+    }
+    exit('OK');
+}
+
 if ($step === 'await_new_bot_token') {
     $botType  = (string) ($stepData['bot_type'] ?? 'vpn');
     $isTrial  = !empty($stepData['is_trial']);
@@ -3661,6 +3782,50 @@ if ($isAdmin) {
             ['text' => '🔙 لیست کاربران', 'callback_data' => 'adm_users_page_0', 'style' => 'primary'],
         ];
         tg_send($chatId, "🔎 <b>نتایج جستجو برای:</b> <code>" . h($q) . "</code> (" . count($matches) . " مورد)", ['inline_keyboard' => $rows]);
+        exit('OK');
+    }
+
+    if ($step === 'adm_await_prem_token') {
+        $reqId = (int) ($stepData['req_id'] ?? 0);
+        $tok   = trim($text);
+        if (!is_valid_bot_token_format($tok)) {
+            tg_send($chatId, '❌ فرمت توکن معتبر نیست. لطفاً توکن صحیح را ارسال کنید:', ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]);
+            exit('OK');
+        }
+        $me = tg_call_with_token($tok, 'getMe');
+        if (empty($me['ok']) || empty($me['result']['username'])) {
+            tg_send($chatId, '❌ توکن توسط تلگرام تایید نشد (getMe ناموفق). دوباره بررسی و ارسال کنید:', ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'admin_panel', 'style' => 'danger']]]]);
+            exit('OK');
+        }
+        $actualUname = (string) $me['result']['username'];
+        user_set_step($fromId, 'none');
+
+        $rStmt = db()->prepare('SELECT * FROM premium_bot_requests WHERE id = ? LIMIT 1');
+        $rStmt->execute([$reqId]);
+        $req = $rStmt->fetch();
+        if ($req) {
+            db()->prepare("UPDATE premium_bot_requests SET bot_token = ?, status = 'completed' WHERE id = ?")->execute([$tok, $reqId]);
+            $targetUid = (int) $req['user_id'];
+            tg_send(
+                $targetUid,
+                "🎉 <b>ربات پریمیوم شما با موفقیت ساخته شد!</b>\n"
+                . "━━━━━━━━━━━━━━━━━━━━\n"
+                . "🤖 آیدی ربات: <b>@{$actualUname}</b>\n"
+                . "🔑 <b>توکن اختصاصی ربات شما:</b>\n<code>{$tok}</code>\n\n"
+                . "<blockquote>💡 می‌توانید همین الان این توکن را در <b>ربات‌ساز ما</b> ثبت کنید یا در هر سرویس و جای دیگری که مایل هستید استفاده نمایید!</blockquote>",
+                ['inline_keyboard' => [
+                    [['text' => '📋 کپی توکن ربات', 'copy_text' => ['text' => $tok], 'style' => 'primary']],
+                    [['text' => '🤖 ثبت ربات در ربات‌ساز (اشتراک ماهانه)', 'callback_data' => 'start_create_bot', 'style' => 'success']],
+                    [['text' => '🧪 تست ۲۴ ساعته رایگان با همین توکن', 'callback_data' => 'start_trial_bot', 'style' => 'success']],
+                    [['text' => '🏠 صفحه اصلی', 'callback_data' => 'back_home', 'style' => 'primary']],
+                ]]
+            );
+            $panel = render_admin_panel("✅ توکن ربات پریمیوم <b>@{$actualUname}</b> با موفقیت برای کاربر <code>{$targetUid}</code> ارسال شد!");
+            tg_send($chatId, $panel['text'], $panel['kb']);
+        } else {
+            $panel = render_admin_panel('❌ درخواست مورد نظر یافت نشد.');
+            tg_send($chatId, $panel['text'], $panel['kb']);
+        }
         exit('OK');
     }
 
