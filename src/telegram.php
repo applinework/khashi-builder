@@ -83,6 +83,38 @@ function get_imported_emoji_packs(): array
 }
 
 /**
+ * Auto-imports Telegram's public Premium Country Flags emoji pack (200+ flags)
+ * via getStickerSet once so any flag emoji (🇩🇪 🇳🇱 🇺🇸 🇬🇧 🇫🇷 🇹🇷 🇮🇷 ...)
+ * is automatically converted to an animated Premium flag in messages & buttons.
+ */
+function auto_import_country_flags_pack(bool $force = false): array
+{
+    if (!function_exists('setting_get') || !function_exists('setting_set')) {
+        return ['ok' => false, 'count' => 0];
+    }
+    if (!$force && setting_get('flags_pack_auto_loaded', '') === '1') {
+        return ['ok' => true, 'cached' => true, 'count' => 0];
+    }
+    setting_set('flags_pack_auto_loaded', '1');
+
+    $candidates = [
+        'FlagsEmoji',
+        'CountryFlagsEmoji',
+        'AnimatedFlags',
+        'Flags_Emoji',
+        'WorldFlagsEmoji',
+        'Flags',
+    ];
+    foreach ($candidates as $packName) {
+        $res = import_telegram_emoji_pack($packName);
+        if (!empty($res['ok']) && (int) ($res['count'] ?? 0) >= 20) {
+            return $res;
+        }
+    }
+    return ['ok' => false, 'count' => 0];
+}
+
+/**
  * Merges built-in pack + all imported Telegram emoji packs into a single emoji => id map.
  */
 function get_merged_premium_emoji_map(): array
@@ -90,6 +122,9 @@ function get_merged_premium_emoji_map(): array
     static $merged = null;
     if (is_array($merged)) {
         return $merged;
+    }
+    if (function_exists('setting_get') && setting_get('flags_pack_auto_loaded', '') !== '1') {
+        auto_import_country_flags_pack(false);
     }
     $merged = builtin_premium_emoji_map();
     foreach (get_imported_emoji_packs() as $pack) {
@@ -162,6 +197,21 @@ function import_telegram_emoji_pack(string $input): array
 function apply_premium_emojis_html(string $html): string
 {
     $map = get_merged_premium_emoji_map();
+    if (empty($map)) {
+        return $html;
+    }
+
+    // Build single-pass replacement table sorted longest-first (handles multi-codepoint flags cleanly)
+    static $trTable = null;
+    static $trCount = -1;
+    if ($trTable === null || $trCount !== count($map)) {
+        uksort($map, static fn(string $a, string $b): int => strlen($b) <=> strlen($a));
+        $trTable = [];
+        foreach ($map as $emoji => $id) {
+            $trTable[$emoji] = "<tg-emoji emoji-id=\"{$id}\">{$emoji}</tg-emoji>";
+        }
+        $trCount = count($map);
+    }
 
     // Split by <code>...</code> and <tg-emoji...>...</tg-emoji> so we never touch code blocks or already-wrapped emojis
     $parts = preg_split('/(<code\b[^>]*>.*?<\/code>|<tg-emoji\b[^>]*>.*?<\/tg-emoji>)/isu', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
@@ -170,15 +220,10 @@ function apply_premium_emojis_html(string $html): string
     }
 
     foreach ($parts as $i => $segment) {
-        if ($i % 2 === 1) {
+        if ($i % 2 === 1 || $segment === '') {
             continue;
         }
-        foreach ($map as $emoji => $id) {
-            if (str_contains($segment, $emoji)) {
-                $segment = str_replace($emoji, "<tg-emoji emoji-id=\"{$id}\">{$emoji}</tg-emoji>", $segment);
-            }
-        }
-        $parts[$i] = $segment;
+        $parts[$i] = strtr($segment, $trTable);
     }
 
     return implode('', $parts);
@@ -189,6 +234,14 @@ function apply_premium_emojis_html(string $html): string
  */
 function resolve_button_premium_icon(string $label): string
 {
+    // First check if label contains any country flag emoji (Regional Indicator pairs) from merged packs
+    if (preg_match('/[\x{1F1E6}-\x{1F1FF}]{2}/u', $label, $fm)) {
+        $map = get_merged_premium_emoji_map();
+        if (!empty($map[$fm[0]])) {
+            return (string) $map[$fm[0]];
+        }
+    }
+
     $rules = [
         ['5445284980978621387', ['ساخت ربات', 'ربات جدید', '🚀']],
         ['5427009714745517609', ['تعرفه', 'بسته', 'طلایی', '💎']],
