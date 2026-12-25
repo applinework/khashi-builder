@@ -342,10 +342,12 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             $cfgStmt->execute(['sms_autoverify_enabled', '1']);
             $cfgStmt->execute(['shop_name', $botName]);
         } else {
+            $wpSecret = bin2hex(random_bytes(12));
             $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
             $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
             $cfgStmt->execute(['sms_autoverify_enabled', '1']);
             $cfgStmt->execute(['miniapp_title', $botName]);
+            $cfgStmt->execute(['webpanel_secret_key', $wpSecret]);
 
             // Auto-create/update dedicated Web Panel credentials for the bot owner
             $wpUser = 'admin';
@@ -410,7 +412,7 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             'slug'          => $slug,
             'sms_url'       => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/api/sms_webhook.php?secret={$smsSecret}",
             'miniapp_url'   => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/app/",
-            'webpanel_url'  => ($botType === 'vpn') ? ("https://" . BUILDER_DOMAIN . "/bots/{$slug}/webpanel/?u=" . rawurlencode($wpUser)) : '',
+            'webpanel_url'  => ($botType === 'vpn') ? ("https://" . BUILDER_DOMAIN . "/bots/{$slug}/webpanel/p/{$wpSecret}/") : '',
             'webpanel_user' => $wpUser,
             'webpanel_pass' => $wpPass,
             'expires_at'    => $expiresAt,

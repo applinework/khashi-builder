@@ -2004,6 +2004,48 @@ if ($callbackQuery) {
     }
 
     // Links (SMS Webhook & MiniApp)
+    if (!function_exists('child_wp_secret')) {
+        function child_wp_secret(PDO $cPdo, bool $regen = false): string
+        {
+            $st = $cPdo->prepare("SELECT value FROM config WHERE scope='setting' AND name='webpanel_secret_key' LIMIT 1");
+            $st->execute();
+            $key = trim((string) ($st->fetchColumn() ?: ''));
+            if ($regen || strlen($key) < 16) {
+                $key = bin2hex(random_bytes(12));
+                $cPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting','webpanel_secret_key',?) ON DUPLICATE KEY UPDATE value=VALUES(value)")->execute([$key]);
+            }
+            return $key;
+        }
+    }
+
+    if (preg_match('/^bot_wp_regen_(\d+)$/', $cbData, $m)) {
+        $botId = (int) $m[1];
+        $bot = get_owned_bot($botId, $fromId, $isAdmin);
+        if (!$bot || ($bot['bot_type'] ?? 'vpn') !== 'vpn') {
+            exit('OK');
+        }
+        try {
+            $cPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4", $bot['db_user'], $bot['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $wpSecret = child_wp_secret($cPdo, true);
+            $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/p/{$wpSecret}/";
+        } catch (Throwable $e) {
+            tg_edit($chatId, $msgId, '❌ خطا در تولید لینک جدید: ' . h($e->getMessage()));
+            exit('OK');
+        }
+        $txt = "✅ <b>لینک مخفی جدید پنل وب @{$bot['bot_username']} ساخته شد!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "🔗 <code>{$wpUrl}</code>\n\n"
+            . "🔒 لینک قبلی باطل شد و آدرس مستقیم <code>/webpanel/</code> برای همه خطای 404 نمایش می‌دهد.";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $wpUrl, 'style' => 'success']],
+                [['text' => '📋 کپی لینک مخفی جدید', 'copy_text' => ['text' => $wpUrl], 'style' => 'primary']],
+                [['text' => '🔙 بازگشت به پنل وب', 'callback_data' => "bot_webpanel_{$botId}", 'style' => 'danger']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
     if (preg_match('/^bot_webpanel_(\d+)$/', $cbData, $m)) {
         $botId = (int) $m[1];
         $bot = get_owned_bot($botId, $fromId, $isAdmin);
@@ -2011,27 +2053,31 @@ if ($callbackQuery) {
             exit('OK');
         }
         $wpUser = 'admin';
+        $wpSecret = '';
         try {
             $cPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4", $bot['db_user'], $bot['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
             $st = $cPdo->prepare('SELECT username FROM admin WHERE id_admin = ? LIMIT 1');
             $st->execute([(string) $bot['owner_id']]);
             $uRow = $st->fetchColumn();
             if (is_string($uRow) && $uRow !== '') $wpUser = $uRow;
+            $wpSecret = child_wp_secret($cPdo, false);
         } catch (Throwable $e) {}
-        $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+        $wpUrl = $wpSecret !== '' ? ("https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/p/{$wpSecret}/") : ("https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/");
         $txt = "🌐 <b>پنل وب مدیریت اختصاصی ربات @{$bot['bot_username']}</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n\n"
-            . "🔗 <b>لینک ورود اختصاصی:</b>\n<code>{$wpUrl}</code>\n\n"
+            . "🔗 <b>لینک مخفی ورود (فقط با این لینک باز می‌شود):</b>\n<code>{$wpUrl}</code>\n\n"
             . "👤 نام کاربری فعلی: <code>{$wpUser}</code>\n"
-            . "🔑 رمز عبور: <i>(برای ساخت یا تغییر روی دکمه‌های زیر بزنید)</i>";
+            . "🔑 رمز عبور: <i>(برای ساخت یا تغییر روی دکمه‌های زیر بزنید)</i>\n"
+            . "🔒 آدرس مستقیم <code>/webpanel/</code> برای افراد متفرقه خطای 404 برمی‌گرداند.";
         $kb = [
             'inline_keyboard' => [
                 [['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $wpUrl, 'style' => 'success']],
-                [['text' => '📋 کپی لینک پنل وب', 'copy_text' => ['text' => $wpUrl], 'style' => 'primary']],
+                [['text' => '📋 کپی لینک مخفی', 'copy_text' => ['text' => $wpUrl], 'style' => 'primary']],
                 [
                     ['text' => '🔄 ساخت رمز جدید', 'callback_data' => "bot_wp_reset_{$botId}", 'style' => 'success'],
                     ['text' => '✏️ تغییر یوزرنیم/رمز', 'callback_data' => "bot_wp_set_{$botId}", 'style' => 'primary'],
                 ],
+                [['text' => '🔐 تغییر لینک مخفی (سوزاندن قبلی)', 'callback_data' => "bot_wp_regen_{$botId}", 'style' => 'danger']],
                 [['text' => '🔙 بازگشت به مدیریت ربات', 'callback_data' => "bot_view_{$botId}", 'style' => 'danger']],
             ],
         ];
@@ -2059,11 +2105,12 @@ if ($callbackQuery) {
             } else {
                 $cPdo->prepare('INSERT INTO admin (id_admin, username, password, rule) VALUES (?,?,?,?)')->execute([(string) $bot['owner_id'], $wpUser, $hash, 'administrator']);
             }
+            $wpSecret = child_wp_secret($cPdo, false);
         } catch (Throwable $e) {
             tg_edit($chatId, $msgId, '❌ خطا در تغییر رمز عبور: ' . h($e->getMessage()));
             exit('OK');
         }
-        $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+        $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/p/{$wpSecret}/";
         $txt = "✅ <b>رمز جدید پنل وب ساخته شد!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
             . "🔗 <code>{$wpUrl}</code>\n"
             . "👤 نام کاربری: <code>{$wpUser}</code>\n"
@@ -3953,11 +4000,12 @@ if ($step === 'await_bot_wp_cred') {
             $wpUser = (string) ($chk->fetchColumn() ?: 'admin');
             $cPdo->prepare('UPDATE admin SET password = ? WHERE id_admin = ?')->execute([$hash, (string) $bot['owner_id']]);
         }
+            $wpSecret = child_wp_secret($cPdo, false);
     } catch (Throwable $e) {
         tg_send($chatId, '❌ خطا در ذخیره اطلاعات ورود: ' . h($e->getMessage()));
         exit('OK');
     }
-    $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+    $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/p/{$wpSecret}/";
     tg_send(
         $chatId,
         "✅ <b>اطلاعات پنل وب @{$bot['bot_username']} بروزرسانی شد!</b>\n\n🔗 <code>{$wpUrl}</code>\n👤 نام کاربری: <code>{$wpUser}</code>\n🔑 رمز عبور: <code>{$wpPass}</code>",
