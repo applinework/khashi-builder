@@ -78,7 +78,7 @@ function kbNormalizeDigits(string $str): string
 function kbParseBankSmsDeposits(string $rawSms): array
 {
     $text = kbNormalizeDigits($rawSms);
-    $depositKeywords = ['واریز', 'انتقال به', 'دریافت', 'بستانکار', 'شبا', 'پایا', 'ساتنا', 'افزایش موجودی', 'واریز شد', 'واریزی'];
+    $depositKeywords = ['واریز', 'انتقال به', 'دریافت', 'بستانکار', 'شبا', 'پایا', 'ساتنا', 'افزایش موجودی', 'واریز شد', 'واریزی', 'نشست', 'به حساب شما', 'پل'];
     $debitKeywords   = ['برداشت', 'خرید', 'کسر', 'بدهکار', 'انتقال از', 'پرداخت قبض', 'کارمزد'];
 
     $hasDeposit = false;
