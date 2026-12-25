@@ -912,6 +912,9 @@ function render_bot_detail(array $bot): array
             [
                 ['text' => '🔗 لینک وب‌هوک SMS و مینی‌اپ', 'callback_data' => "bot_links_{$id}", 'style' => 'primary'],
             ],
+            ...(($bot['bot_type'] ?? 'vpn') === 'vpn' ? [[
+                ['text' => '🌐 پنل وب مدیریت / تغییر رمز', 'callback_data' => "bot_webpanel_{$id}", 'style' => 'success'],
+            ]] : []),
             [
                 ['text' => '🔑 تغییر توکن', 'callback_data' => "bot_chtoken_{$id}"],
                 $togglePower,
@@ -1464,17 +1467,23 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        $wpBlock = '';
+        if (!empty($res['webpanel_url'])) {
+            $wpBlock = "\n\n🌐 <b>پنل وب مدیریت اختصاصی شما:</b>\n<code>{$res['webpanel_url']}</code>\n"
+                . "👤 یوزرنیم: <code>{$res['webpanel_user']}</code> | 🔑 رمز: <code>{$res['webpanel_pass']}</code>";
+        }
         if ($isTrial) {
             $msg = "🧪 <b>ربات تست رایگان ۲۴ ساعته شما با موفقیت ساخته شد!</b>\n"
                 . "━━━━━━━━━━━━━━━━━━━━\n"
                 . "🤖 ربات شما: <b>@{$res['bot_username']}</b>\n"
                 . "👑 ادمین اصلی: <code>{$fromId}</code> (وارد ربات شوید و <code>/start</code> بزنید)\n"
                 . "⏳ اعتبار تست: <b>۲۴ ساعت رایگان</b> (تا <code>{$res['expires_at']}</code>)\n"
-                . "💰 هزینه کسرشده: <code>۰ تومان (رایگان)</code>\n"
+                . "💰 هزینه کسرشده: <code>۰ تومان (رایگان)</code>{$wpBlock}\n"
                 . "━━━━━━━━━━━━━━━━━━━━\n"
                 . "💡 اگر از ربات راضی بودید می‌توانید با دکمه زیر آن را به <b>اشتراک ۱ ماهه</b> ارتقا دهید، و اگر نخواستید هر زمان مایل بودید با یک کلیک <b>کاملاً حذفش کنید</b>.";
             $kb = [
                 'inline_keyboard' => [
+                    ...(!empty($res['webpanel_url']) ? [[['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $res['webpanel_url'], 'style' => 'success']]] : []),
                     [['text' => '🔄 ارتقا به اشتراک ۱ ماهه', 'callback_data' => 'bot_renew_' . $res['bot_id'], 'style' => 'success']],
                     [
                         ['text' => '⚙️ مدیریت این ربات', 'callback_data' => 'bot_view_' . $res['bot_id'], 'style' => 'primary'],
@@ -1490,13 +1499,14 @@ if ($callbackQuery) {
                 . "👑 ادمین اصلی: <code>{$fromId}</code> (وارد ربات شوید و <code>/start</code> بزنید)\n"
                 . "⏳ اعتبار اشتراک: تا <code>{$res['expires_at']}</code> (۳۰ روز)\n"
                 . "💰 هزینه کسرشده: <code>" . fmt_toman((int) ($res['charged_toman'] ?? 0)) . "</code>\n"
-                . "💳 موجودی باقی‌مانده کیف پول: <code>" . fmt_toman((int) ($res['balance_after'] ?? 0)) . "</code>\n"
+                . "💳 موجودی باقی‌مانده کیف پول: <code>" . fmt_toman((int) ($res['balance_after'] ?? 0)) . "</code>{$wpBlock}\n"
                 . "━━━━━━━━━━━━━━━━━━━━\n"
                 . "📲 <b>لینک وب‌هوک پیامک بانک (اختصاصی شما):</b>\n<code>{$res['sms_url']}</code>\n\n"
                 . "📱 <b>لینک مینی‌اپ اختصاصی شما:</b>\n<code>{$res['miniapp_url']}</code>\n\n"
                 . "💡 برای فعال شدن تایید خودکار پیامک بانک، یک بسته «سقف تایید خودکار» از دکمه زیر تهیه کنید.";
             $kb = [
                 'inline_keyboard' => [
+                    ...(!empty($res['webpanel_url']) ? [[['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $res['webpanel_url'], 'style' => 'success']]] : []),
                     [['text' => '📋 کپی لینک وب‌هوک SMS', 'copy_text' => ['text' => $res['sms_url']], 'style' => 'primary']],
                     [
                         ['text' => '🤖 آموزش اندروید (MacroDroid)', 'callback_data' => 'bot_sms_guide_' . $res['bot_id'], 'style' => 'success'],
@@ -1994,6 +2004,97 @@ if ($callbackQuery) {
     }
 
     // Links (SMS Webhook & MiniApp)
+    if (preg_match('/^bot_webpanel_(\d+)$/', $cbData, $m)) {
+        $botId = (int) $m[1];
+        $bot = get_owned_bot($botId, $fromId, $isAdmin);
+        if (!$bot || ($bot['bot_type'] ?? 'vpn') !== 'vpn') {
+            exit('OK');
+        }
+        $wpUser = 'admin';
+        try {
+            $cPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4", $bot['db_user'], $bot['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $st = $cPdo->prepare('SELECT username FROM admin WHERE id_admin = ? LIMIT 1');
+            $st->execute([(string) $bot['owner_id']]);
+            $uRow = $st->fetchColumn();
+            if (is_string($uRow) && $uRow !== '') $wpUser = $uRow;
+        } catch (Throwable $e) {}
+        $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+        $txt = "🌐 <b>پنل وب مدیریت اختصاصی ربات @{$bot['bot_username']}</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "🔗 <b>لینک ورود اختصاصی:</b>\n<code>{$wpUrl}</code>\n\n"
+            . "👤 نام کاربری فعلی: <code>{$wpUser}</code>\n"
+            . "🔑 رمز عبور: <i>(برای ساخت یا تغییر روی دکمه‌های زیر بزنید)</i>";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $wpUrl, 'style' => 'success']],
+                [['text' => '📋 کپی لینک پنل وب', 'copy_text' => ['text' => $wpUrl], 'style' => 'primary']],
+                [
+                    ['text' => '🔄 ساخت رمز جدید', 'callback_data' => "bot_wp_reset_{$botId}", 'style' => 'success'],
+                    ['text' => '✏️ تغییر یوزرنیم/رمز', 'callback_data' => "bot_wp_set_{$botId}", 'style' => 'primary'],
+                ],
+                [['text' => '🔙 بازگشت به مدیریت ربات', 'callback_data' => "bot_view_{$botId}", 'style' => 'danger']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    if (preg_match('/^bot_wp_reset_(\d+)$/', $cbData, $m)) {
+        $botId = (int) $m[1];
+        $bot = get_owned_bot($botId, $fromId, $isAdmin);
+        if (!$bot || ($bot['bot_type'] ?? 'vpn') !== 'vpn') {
+            exit('OK');
+        }
+        $newPass = substr(str_replace(['+', '/', '='], '', base64_encode(random_bytes(10))), 0, 10);
+        $hash = password_hash($newPass, PASSWORD_BCRYPT);
+        $wpUser = 'admin';
+        try {
+            $cPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4", $bot['db_user'], $bot['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $chk = $cPdo->prepare('SELECT username FROM admin WHERE id_admin = ? LIMIT 1');
+            $chk->execute([(string) $bot['owner_id']]);
+            $uRow = $chk->fetchColumn();
+            if ($uRow !== false) {
+                $wpUser = (string) $uRow ?: 'admin';
+                $cPdo->prepare('UPDATE admin SET password = ? WHERE id_admin = ?')->execute([$hash, (string) $bot['owner_id']]);
+            } else {
+                $cPdo->prepare('INSERT INTO admin (id_admin, username, password, rule) VALUES (?,?,?,?)')->execute([(string) $bot['owner_id'], $wpUser, $hash, 'administrator']);
+            }
+        } catch (Throwable $e) {
+            tg_edit($chatId, $msgId, '❌ خطا در تغییر رمز عبور: ' . h($e->getMessage()));
+            exit('OK');
+        }
+        $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+        $txt = "✅ <b>رمز جدید پنل وب ساخته شد!</b>\n━━━━━━━━━━━━━━━━━━━━\n\n"
+            . "🔗 <code>{$wpUrl}</code>\n"
+            . "👤 نام کاربری: <code>{$wpUser}</code>\n"
+            . "🔑 رمز عبور جدید: <code>{$newPass}</code>";
+        $kb = [
+            'inline_keyboard' => [
+                [['text' => '🌐 ورود به پنل وب مدیریت', 'url' => $wpUrl, 'style' => 'success']],
+                [['text' => '📋 کپی رمز عبور', 'copy_text' => ['text' => $newPass], 'style' => 'primary']],
+                [['text' => '🔙 بازگشت به مدیریت ربات', 'callback_data' => "bot_view_{$botId}", 'style' => 'danger']],
+            ],
+        ];
+        tg_edit($chatId, $msgId, $txt, $kb);
+        exit('OK');
+    }
+
+    if (preg_match('/^bot_wp_set_(\d+)$/', $cbData, $m)) {
+        $botId = (int) $m[1];
+        $bot = get_owned_bot($botId, $fromId, $isAdmin);
+        if (!$bot || ($bot['bot_type'] ?? 'vpn') !== 'vpn') {
+            exit('OK');
+        }
+        user_set_step($fromId, 'await_bot_wp_cred', ['bot_id' => $botId]);
+        tg_edit(
+            $chatId,
+            $msgId,
+            "✏️ <b>تغییر نام کاربری و رمز پنل وب @{$bot['bot_username']}</b>\n\nبه فرمت <code>username:password</code> ارسال کنید (مثال: <code>admin:MyPass123</code>)\nیا فقط رمز جدید (حداقل ۶ کاراکتر) را بفرستید:",
+            ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => "bot_webpanel_{$botId}", 'style' => 'danger']]]]
+        );
+        exit('OK');
+    }
+
     if (preg_match('/^bot_links_(\d+)$/', $cbData, $m)) {
         $bot = get_owned_bot((int) $m[1], $fromId, $isAdmin);
         if (!$bot) {
@@ -3814,6 +3915,57 @@ if ($step === 'await_prem_bot_username') {
             ]]
         );
     }
+    exit('OK');
+}
+
+if ($step === 'await_bot_wp_cred') {
+    $botId = (int) ($stepData['bot_id'] ?? 0);
+    $bot = get_owned_bot($botId, $fromId, $isAdmin);
+    user_set_step($fromId, 'none');
+    if (!$bot || ($bot['bot_type'] ?? 'vpn') !== 'vpn') {
+        tg_send($chatId, '❌ ربات یافت نشد.');
+        exit('OK');
+    }
+    $raw = trim($text);
+    $wpUser = '';
+    $wpPass = '';
+    if (str_contains($raw, ':')) {
+        [$wpUser, $wpPass] = array_map('trim', explode(':', $raw, 2));
+        if (!preg_match('/^[A-Za-z0-9_.-]{3,40}$/', $wpUser) || strlen($wpPass) < 6) {
+            tg_send($chatId, '❌ نام کاربری باید ۳-۴۰ کاراکتر انگلیسی و رمز حداقل ۶ کاراکتر باشد.');
+            exit('OK');
+        }
+    } else {
+        if (strlen($raw) < 6) {
+            tg_send($chatId, '❌ رمز عبور باید حداقل ۶ کاراکتر باشد.');
+            exit('OK');
+        }
+        $wpPass = $raw;
+    }
+    try {
+        $cPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$bot['db_name']};charset=utf8mb4", $bot['db_user'], $bot['db_pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $hash = password_hash($wpPass, PASSWORD_BCRYPT);
+        if ($wpUser !== '') {
+            $cPdo->prepare('UPDATE admin SET username = ?, password = ? WHERE id_admin = ?')->execute([$wpUser, $hash, (string) $bot['owner_id']]);
+        } else {
+            $chk = $cPdo->prepare('SELECT username FROM admin WHERE id_admin = ? LIMIT 1');
+            $chk->execute([(string) $bot['owner_id']]);
+            $wpUser = (string) ($chk->fetchColumn() ?: 'admin');
+            $cPdo->prepare('UPDATE admin SET password = ? WHERE id_admin = ?')->execute([$hash, (string) $bot['owner_id']]);
+        }
+    } catch (Throwable $e) {
+        tg_send($chatId, '❌ خطا در ذخیره اطلاعات ورود: ' . h($e->getMessage()));
+        exit('OK');
+    }
+    $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$bot['slug']}/webpanel/?u=" . rawurlencode($wpUser);
+    tg_send(
+        $chatId,
+        "✅ <b>اطلاعات پنل وب @{$bot['bot_username']} بروزرسانی شد!</b>\n\n🔗 <code>{$wpUrl}</code>\n👤 نام کاربری: <code>{$wpUser}</code>\n🔑 رمز عبور: <code>{$wpPass}</code>",
+        ['inline_keyboard' => [
+            [['text' => '🌐 ورود به پنل وب', 'url' => $wpUrl, 'style' => 'success']],
+            [['text' => '🔙 مدیریت ربات', 'callback_data' => "bot_view_{$botId}", 'style' => 'primary']],
+        ]]
+    );
     exit('OK');
 }
 

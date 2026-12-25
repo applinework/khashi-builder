@@ -334,6 +334,8 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
         $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         ]);
+        $wpUser = '';
+        $wpPass = '';
         if ($botType === 'shop') {
             $cfgStmt = $childPdo->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
             $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
@@ -344,6 +346,24 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
             $cfgStmt->execute(['sms_autoverify_enabled', '1']);
             $cfgStmt->execute(['miniapp_title', $botName]);
+
+            // Auto-create/update dedicated Web Panel credentials for the bot owner
+            $wpUser = 'admin';
+            $wpPass = substr(str_replace(['+', '/', '='], '', base64_encode(random_bytes(10))), 0, 10);
+            $wpHash = password_hash($wpPass, PASSWORD_BCRYPT);
+            try {
+                $admChk = $childPdo->prepare('SELECT id_admin FROM admin WHERE id_admin = ? LIMIT 1');
+                $admChk->execute([(string) $ownerId]);
+                if ($admChk->fetchColumn()) {
+                    $childPdo->prepare('UPDATE admin SET username = ?, password = ?, rule = ? WHERE id_admin = ?')
+                        ->execute([$wpUser, $wpHash, 'administrator', (string) $ownerId]);
+                } else {
+                    $childPdo->prepare('INSERT INTO admin (id_admin, username, password, rule) VALUES (?,?,?,?)')
+                        ->execute([(string) $ownerId, $wpUser, $wpHash, 'administrator']);
+                }
+            } catch (Throwable $e) {
+                error_log('Provision webpanel admin error: ' . $e->getMessage());
+            }
         }
 
         $report(90, '🔗 در حال راه‌اندازی جداول و اتصال وب‌هوک...');
@@ -390,6 +410,9 @@ function provision_child_bot(int $ownerId, string $botToken, string $botType = '
             'slug'          => $slug,
             'sms_url'       => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/api/sms_webhook.php?secret={$smsSecret}",
             'miniapp_url'   => "https://" . BUILDER_DOMAIN . "/bots/{$slug}/app/",
+            'webpanel_url'  => ($botType === 'vpn') ? ("https://" . BUILDER_DOMAIN . "/bots/{$slug}/webpanel/?u=" . rawurlencode($wpUser)) : '',
+            'webpanel_user' => $wpUser,
+            'webpanel_pass' => $wpPass,
             'expires_at'    => $expiresAt,
             'charged_toman' => $monthlyPrice,
             'balance_after' => $balanceAfter,
