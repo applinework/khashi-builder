@@ -754,8 +754,8 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
 function render_admin_reseller_hub(?string $notice = null): array
 {
     $url     = reseller_panel_base_url();
-    $tok     = reseller_panel_token();
-    $tokMask = $tok !== '' ? (substr($tok, 0, 6) . '••••••' . substr($tok, -4)) : 'تنظیم نشده';
+    $usr     = reseller_panel_username();
+    $pwdSet  = reseller_panel_password() !== '';
     $pCnt    = (int) db()->query('SELECT COUNT(*) FROM reseller_plans WHERE is_active = 1')->fetchColumn();
     $sAct    = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status = 'active'")->fetchColumn();
     $sTot    = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status != 'deleted'")->fetchColumn();
@@ -765,7 +765,8 @@ function render_admin_reseller_hub(?string $notice = null): array
         . "🖥 <b>مدیریت فروش پنل نمایندگی (kashinet-panel)</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "🌐 آدرس پنل: <code>" . ($url !== '' ? h($url) : 'تنظیم نشده') . "</code>\n"
-        . "🔑 API Token: <code>" . h($tokMask) . "</code>\n"
+        . "👤 نام کاربری پنل: <code>" . ($usr !== '' ? h($usr) : 'تنظیم نشده') . "</code>\n"
+        . "🔑 رمز عبور: <b>" . ($pwdSet ? 'تنظیم شده ✅' : 'تنظیم نشده ❌') . "</b>\n"
         . "📦 پلن‌های فعال: <b>{$pCnt}</b>\n"
         . "🖥 پنل‌های فروخته‌شده: <b>{$sTot}</b> (🟢 فعال: <b>{$sAct}</b>)";
 
@@ -773,10 +774,10 @@ function render_admin_reseller_hub(?string $notice = null): array
         'inline_keyboard' => [
             [
                 ['text' => '🌐 تنظیم آدرس پنل (URL)', 'callback_data' => 'adm_rp_set_url', 'style' => 'primary'],
-                ['text' => '🔑 تنظیم API Token', 'callback_data' => 'adm_rp_set_token', 'style' => 'primary'],
+                ['text' => '👤 تنظیم یوزر و رمز پنل', 'callback_data' => 'adm_rp_set_creds', 'style' => 'primary'],
             ],
             [
-                ['text' => '🧪 تست اتصال API پنل', 'callback_data' => 'adm_rp_test', 'style' => 'success'],
+                ['text' => '🧪 تست اتصال و لاگین پنل', 'callback_data' => 'adm_rp_test', 'style' => 'success'],
             ],
             [
                 ['text' => '📦 مدیریت پلن‌ها (Admin Roles)', 'callback_data' => 'adm_rp_plans', 'style' => 'success'],
@@ -2672,21 +2673,29 @@ if ($callbackQuery) {
             exit('OK');
         }
 
-        if ($cbData === 'adm_rp_set_token') {
-            user_set_step($fromId, 'adm_await_rp_token');
+        if ($cbData === 'adm_rp_set_creds' || $cbData === 'adm_rp_set_token') {
+            user_set_step($fromId, 'adm_await_rp_creds');
             tg_edit(
                 $chatId,
                 $msgId,
-                "🔑 <b>تنظیم API Bearer Token پنل</b>\n\nتوکن API ساخته شده در پنل اصلی را ارسال کنید (در هدر <code>Authorization: Bearer</code> ارسال می‌شود):",
+                "👤 <b>تنظیم نام کاربری و رمز عبور ادمین کل پنل</b>\n\nبه فرمت <code>username:password</code> ارسال کنید (یا نام کاربری در خط اول و رمز عبور در خط دوم):\n\nمثال:\n<code>admin:MyStrongPass</code>\n\n💡 ربات‌ساز با این مشخصات به <code>/login</code> متصل شده و کوکی سشن مرورگر را دریافت می‌کند.",
                 ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_reseller_hub', 'style' => 'danger']]]]
             );
             exit('OK');
         }
 
         if ($cbData === 'adm_rp_test') {
+            if (reseller_panel_username() !== '' && reseller_panel_password() !== '') {
+                $lg = reseller_panel_login(true);
+                if (empty($lg['ok'])) {
+                    $v = render_admin_reseller_hub("❌ <b>خطا در لاگین به پنل:</b> " . h((string) ($lg['error'] ?? 'نامشخص')));
+                    tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+                    exit('OK');
+                }
+            }
             $r = reseller_api_request('GET', '/panel/api/admins/get/1');
-            if ($r['status'] > 0 && $r['status'] !== 401 && $r['status'] !== 403) {
-                $note = "✅ <b>اتصال به API پنل برقرار است!</b> (HTTP <code>{$r['status']}</code>)";
+            if ($r['status'] > 0 && $r['status'] !== 401 && $r['status'] !== 403 && !str_contains(strtolower((string) $r['error']), 'browser session')) {
+                $note = "✅ <b>اتصال سشن مرورگر به پنل برقرار است!</b> (HTTP <code>{$r['status']}</code>)";
             } else {
                 $note = "❌ <b>خطا در اتصال به پنل:</b> " . h((string) ($r['error'] ?: "HTTP {$r['status']}"));
             }
@@ -4274,14 +4283,36 @@ if ($isAdmin) {
         exit('OK');
     }
 
-    if ($step === 'adm_await_rp_token') {
+    if ($step === 'adm_await_rp_creds' || $step === 'adm_await_rp_token') {
         user_set_step($fromId, 'none');
-        $tk = trim($text);
-        if ($tk !== '') {
-            setting_set('reseller_panel_token', $tk);
-            $v = render_admin_reseller_hub('✅ API Bearer Token با موفقیت ذخیره شد.');
+        $raw = trim($text);
+        $u = '';
+        $p = '';
+        if (str_contains($raw, "\n")) {
+            $parts = array_values(array_filter(array_map('trim', explode("\n", $raw)), static fn($v) => $v !== ''));
+            $u = $parts[0] ?? '';
+            $p = $parts[1] ?? '';
+        } elseif (str_contains($raw, ':')) {
+            [$u, $p] = array_map('trim', explode(':', $raw, 2));
+        }
+        if ($u === '' || $p === '') {
+            $v = render_admin_reseller_hub('❌ فرمت نامعتبر است. به شکل <code>username:password</code> ارسال کنید.');
         } else {
-            $v = render_admin_reseller_hub('❌ توکن خالی است.');
+            setting_set('reseller_panel_user', $u);
+            setting_set('reseller_panel_pass', $p);
+            $cf = reseller_cookie_file();
+            if (is_file($cf)) {
+                @unlink($cf);
+            }
+            if (reseller_panel_base_url() !== '') {
+                $lg = reseller_panel_login(true);
+                $note = !empty($lg['ok'])
+                    ? '✅ نام کاربری و رمز ذخیره شد و <b>لاگین سشن با موفقیت انجام شد!</b>'
+                    : '⚠️ مشخصات ذخیره شد، اما لاگین ناموفق بود: ' . h((string) ($lg['error'] ?? ''));
+            } else {
+                $note = '✅ نام کاربری و رمز ذخیره شد. حالا آدرس پنل را هم تنظیم کنید.';
+            }
+            $v = render_admin_reseller_hub($note);
         }
         tg_send($chatId, $v['text'], $v['kb']);
         exit('OK');

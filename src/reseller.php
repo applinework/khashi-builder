@@ -25,25 +25,131 @@ function reseller_panel_token(): string
     return trim(setting_get('reseller_panel_token', ''));
 }
 
-function reseller_is_configured(): bool
+function reseller_panel_username(): string
 {
-    return reseller_panel_base_url() !== '' && reseller_panel_token() !== '';
+    return trim(setting_get('reseller_panel_user', ''));
 }
 
-function reseller_api_request(string $method, string $endpoint, ?array $body = null, int $timeout = 18): array
+function reseller_panel_password(): string
+{
+    return trim(setting_get('reseller_panel_pass', ''));
+}
+
+function reseller_cookie_file(): string
+{
+    $hash = substr(md5(reseller_panel_base_url()), 0, 10);
+    return sys_get_temp_dir() . '/kb_reseller_cookie_' . $hash . '.txt';
+}
+
+function reseller_is_configured(): bool
+{
+    if (reseller_panel_base_url() === '') {
+        return false;
+    }
+    return (reseller_panel_username() !== '' && reseller_panel_password() !== '')
+        || reseller_panel_token() !== '';
+}
+
+function reseller_panel_login(bool $force = false): array
+{
+    $base = reseller_panel_base_url();
+    $user = reseller_panel_username();
+    $pass = reseller_panel_password();
+
+    if ($base === '' || $user === '' || $pass === '') {
+        return ['ok' => false, 'error' => 'آدرس پنل، نام کاربری یا رمز عبور تنظیم نشده است.'];
+    }
+
+    $cookieFile = reseller_cookie_file();
+    if (!$force && is_file($cookieFile) && filesize($cookieFile) > 20 && (time() - (int) filemtime($cookieFile)) < 1200) {
+        return ['ok' => true, 'cached' => true];
+    }
+
+    if (is_file($cookieFile)) {
+        @unlink($cookieFile);
+    }
+
+    $url = $base . '/login';
+    $attempt = static function (bool $asJson) use ($url, $user, $pass, $cookieFile, $base): array {
+        $headers = [
+            'Accept: application/json',
+            'X-Requested-With: XMLHttpRequest',
+            'Origin: ' . $base,
+            'Referer: ' . $base . '/',
+        ];
+        if ($asJson) {
+            $headers[] = 'Content-Type: application/json';
+            $payload = json_encode(['username' => $user, 'password' => $pass], JSON_UNESCAPED_UNICODE);
+        } else {
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+            $payload = http_build_query(['username' => $user, 'password' => $pass]);
+        }
+
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $payload,
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_COOKIEJAR      => $cookieFile,
+            CURLOPT_COOKIEFILE     => $cookieFile,
+            CURLOPT_TIMEOUT        => 15,
+            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_FOLLOWLOCATION => true,
+        ]);
+        $raw  = curl_exec($ch);
+        $err  = curl_error($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($raw === false) {
+            return ['ok' => false, 'status' => 0, 'error' => 'خطای شبکه در لاگین پنل: ' . $err];
+        }
+        $dec = json_decode($raw, true);
+        if (is_array($dec)) {
+            $ok = ($code >= 200 && $code < 300) && (!array_key_exists('success', $dec) || (bool) $dec['success']);
+            $msg = (string) ($dec['msg'] ?? $dec['message'] ?? $dec['error'] ?? '');
+            return ['ok' => $ok, 'status' => $code, 'error' => $ok ? '' : ($msg !== '' ? $msg : "ورود ناموفق (HTTP {$code})")];
+        }
+        return ['ok' => false, 'status' => $code, 'error' => "پاسخ نامعتبر هنگام ورود به پنل (HTTP {$code})"];
+    };
+
+    $res = $attempt(false);
+    if (!$res['ok'] && in_array($res['status'], [400, 415], true)) {
+        $res = $attempt(true);
+    }
+    return $res;
+}
+
+function reseller_api_request(string $method, string $endpoint, ?array $body = null, int $timeout = 18, bool $retried = false): array
 {
     $base  = reseller_panel_base_url();
     $token = reseller_panel_token();
+    $useSession = (reseller_panel_username() !== '' && reseller_panel_password() !== '');
 
-    if ($base === '' || $token === '') {
+    if ($base === '' || (!$useSession && $token === '')) {
         return ['ok' => false, 'status' => 0, 'error' => 'اتصال پنل نمایندگی هنوز توسط مدیریت تنظیم نشده است.'];
+    }
+
+    if ($useSession) {
+        $loginRes = reseller_panel_login(false);
+        if (empty($loginRes['ok'])) {
+            return ['ok' => false, 'status' => (int) ($loginRes['status'] ?? 0), 'error' => 'خطای لاگین سشن پنل: ' . ($loginRes['error'] ?? 'نامشخص')];
+        }
     }
 
     $url = $base . '/' . ltrim($endpoint, '/');
     $headers = [
-        'Authorization: Bearer ' . $token,
         'Accept: application/json',
+        'X-Requested-With: XMLHttpRequest',
+        'Origin: ' . $base,
+        'Referer: ' . $base . '/',
     ];
+    if (!$useSession) {
+        $headers[] = 'Authorization: Bearer ' . $token;
+    }
 
     $ch = curl_init($url);
     $opts = [
@@ -54,6 +160,11 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
         CURLOPT_SSL_VERIFYHOST => 0,
         CURLOPT_FOLLOWLOCATION => true,
     ];
+    if ($useSession) {
+        $cookieFile = reseller_cookie_file();
+        $opts[CURLOPT_COOKIEFILE] = $cookieFile;
+        $opts[CURLOPT_COOKIEJAR]  = $cookieFile;
+    }
 
     $methodUpper = strtoupper($method);
     if ($methodUpper === 'POST') {
@@ -85,6 +196,21 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
     }
 
     $decoded = json_decode($raw, true);
+    $msg = is_array($decoded) ? (string) ($decoded['msg'] ?? $decoded['message'] ?? $decoded['error'] ?? '') : '';
+
+    // Auto re-login once if the session cookie expired
+    if ($useSession && !$retried && (
+        in_array($code, [401, 403], true)
+        || !is_array($decoded)
+        || stripos($msg, 'session') !== false
+        || stripos($msg, 'login') !== false
+    )) {
+        $re = reseller_panel_login(true);
+        if (!empty($re['ok'])) {
+            return reseller_api_request($method, $endpoint, $body, $timeout, true);
+        }
+    }
+
     if (!is_array($decoded)) {
         return [
             'ok'     => ($code >= 200 && $code < 300),
@@ -101,7 +227,6 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
         $isOk = $isOk && (bool) $decoded['ok'];
     }
 
-    $msg = (string) ($decoded['msg'] ?? $decoded['message'] ?? $decoded['error'] ?? '');
     return [
         'ok'     => $isOk,
         'status' => $code,
