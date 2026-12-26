@@ -50,6 +50,52 @@ function reseller_is_configured(): bool
         || reseller_panel_token() !== '';
 }
 
+function reseller_origin_url(string $base): string
+{
+    $p = parse_url($base);
+    if (!is_array($p) || empty($p['scheme']) || empty($p['host'])) {
+        return $base;
+    }
+    return $p['scheme'] . '://' . $p['host'] . (!empty($p['port']) ? ':' . $p['port'] : '');
+}
+
+function reseller_extract_csrf_from_cookie(string $cookieFile): string
+{
+    if (!is_file($cookieFile)) {
+        return '';
+    }
+    $lines = @file($cookieFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    foreach ($lines as $line) {
+        if (str_starts_with($line, '#')) {
+            continue;
+        }
+        $parts = explode("\t", $line);
+        if (count($parts) >= 7 && stripos($parts[5], 'csrf') !== false && $parts[6] !== '') {
+            return trim($parts[6]);
+        }
+    }
+    return '';
+}
+
+function reseller_browser_headers(string $base, string $csrf = ''): array
+{
+    $origin = reseller_origin_url($base);
+    $headers = [
+        'Accept: application/json, text/plain, */*',
+        'X-Requested-With: XMLHttpRequest',
+        'Origin: ' . $origin,
+        'Referer: ' . $base . '/',
+        'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Sec-Fetch-Site: same-origin',
+        'Sec-Fetch-Mode: cors',
+        'Sec-Fetch-Dest: empty',
+    ];
+    if ($csrf !== '') {
+        $headers[] = 'X-CSRF-Token: ' . $csrf;
+    }
+    return $headers;
+}
+
 function reseller_panel_login(bool $force = false): array
 {
     $base = reseller_panel_base_url();
@@ -69,14 +115,33 @@ function reseller_panel_login(bool $force = false): array
         @unlink($cookieFile);
     }
 
+    // Preflight GET to collect initial session / CSRF cookies like a real browser
+    $chPre = curl_init($base . '/');
+    curl_setopt_array($chPre, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER     => [
+            'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        ],
+        CURLOPT_COOKIEJAR      => $cookieFile,
+        CURLOPT_COOKIEFILE     => $cookieFile,
+        CURLOPT_TIMEOUT        => 12,
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_FOLLOWLOCATION => true,
+    ]);
+    $preHtml = (string) (curl_exec($chPre) ?: '');
+    curl_close($chPre);
+
+    $csrf = reseller_extract_csrf_from_cookie($cookieFile);
+    if ($csrf === '' && preg_match('/name=["\']csrf[-_]?token["\'][^>]*content=["\']([^"\']+)["\']/i', $preHtml, $m)) {
+        $csrf = trim($m[1]);
+    }
+
     $url = $base . '/login';
-    $attempt = static function (bool $asJson) use ($url, $user, $pass, $cookieFile, $base): array {
-        $headers = [
-            'Accept: application/json',
-            'X-Requested-With: XMLHttpRequest',
-            'Origin: ' . $base,
-            'Referer: ' . $base . '/',
-        ];
+    $attempt = static function (bool $asJson) use ($url, $user, $pass, $cookieFile, $base, $csrf): array {
+        $headers = reseller_browser_headers($base, $csrf);
         if ($asJson) {
             $headers[] = 'Content-Type: application/json';
             $payload = json_encode(['username' => $user, 'password' => $pass], JSON_UNESCAPED_UNICODE);
@@ -141,12 +206,8 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
     }
 
     $url = $base . '/' . ltrim($endpoint, '/');
-    $headers = [
-        'Accept: application/json',
-        'X-Requested-With: XMLHttpRequest',
-        'Origin: ' . $base,
-        'Referer: ' . $base . '/',
-    ];
+    $csrf = $useSession ? reseller_extract_csrf_from_cookie(reseller_cookie_file()) : '';
+    $headers = reseller_browser_headers($base, $csrf);
     if (!$useSession) {
         $headers[] = 'Authorization: Bearer ' . $token;
     }
