@@ -77,6 +77,42 @@ function reseller_extract_csrf_from_cookie(string $cookieFile): string
     return '';
 }
 
+function reseller_csrf_file(): string
+{
+    $hash = substr(md5(reseller_panel_base_url()), 0, 10);
+    return sys_get_temp_dir() . '/kb_reseller_csrf_' . $hash . '.txt';
+}
+
+function reseller_extract_csrf_from_html(string $html): string
+{
+    if ($html === '') {
+        return '';
+    }
+    $patterns = [
+        '/<meta\b[^>]*\bname=["\']csrf[-_]?token["\'][^>]*\bcontent=["\']([^"\']+)["\']/i',
+        '/<meta\b[^>]*\bcontent=["\']([^"\']+)["\'][^>]*\bname=["\']csrf[-_]?token["\']/i',
+        '/["\']csrf[-_]?token["\']\s*[:=]\s*["\']([^"\']+)["\']/i',
+    ];
+    foreach ($patterns as $pat) {
+        if (preg_match($pat, $html, $m) && !empty($m[1])) {
+            return trim($m[1]);
+        }
+    }
+    return '';
+}
+
+function reseller_saved_csrf(): string
+{
+    $f = reseller_csrf_file();
+    if (is_file($f)) {
+        $v = trim((string) @file_get_contents($f));
+        if ($v !== '') {
+            return $v;
+        }
+    }
+    return reseller_extract_csrf_from_cookie(reseller_cookie_file());
+}
+
 function reseller_browser_headers(string $base, string $csrf = ''): array
 {
     $origin = reseller_origin_url($base);
@@ -107,6 +143,7 @@ function reseller_panel_login(bool $force = false): array
     }
 
     $cookieFile = reseller_cookie_file();
+    $csrfFile   = reseller_csrf_file();
     if (!$force && is_file($cookieFile) && filesize($cookieFile) > 20 && (time() - (int) filemtime($cookieFile)) < 1200) {
         return ['ok' => true, 'cached' => true];
     }
@@ -114,8 +151,11 @@ function reseller_panel_login(bool $force = false): array
     if (is_file($cookieFile)) {
         @unlink($cookieFile);
     }
+    if (is_file($csrfFile)) {
+        @unlink($csrfFile);
+    }
 
-    // Preflight GET to collect initial session / CSRF cookies like a real browser
+    // Preflight GET to collect initial session / CSRF cookies & meta tag like a real browser
     $chPre = curl_init($base . '/');
     curl_setopt_array($chPre, [
         CURLOPT_RETURNTRANSFER => true,
@@ -134,9 +174,12 @@ function reseller_panel_login(bool $force = false): array
     $preHtml = (string) (curl_exec($chPre) ?: '');
     curl_close($chPre);
 
-    $csrf = reseller_extract_csrf_from_cookie($cookieFile);
-    if ($csrf === '' && preg_match('/name=["\']csrf[-_]?token["\'][^>]*content=["\']([^"\']+)["\']/i', $preHtml, $m)) {
-        $csrf = trim($m[1]);
+    $csrf = reseller_extract_csrf_from_html($preHtml);
+    if ($csrf === '') {
+        $csrf = reseller_extract_csrf_from_cookie($cookieFile);
+    }
+    if ($csrf !== '') {
+        @file_put_contents($csrfFile, $csrf, LOCK_EX);
     }
 
     $url = $base . '/login';
@@ -185,6 +228,30 @@ function reseller_panel_login(bool $force = false): array
     if (!$res['ok'] && in_array($res['status'], [400, 415], true)) {
         $res = $attempt(true);
     }
+    if (!empty($res['ok'])) {
+        // Fetch /panel/ to capture any rotated post-login CSRF token
+        $chPost = curl_init($base . '/panel/');
+        curl_setopt_array($chPost, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => [
+                'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            ],
+            CURLOPT_COOKIEJAR      => $cookieFile,
+            CURLOPT_COOKIEFILE     => $cookieFile,
+            CURLOPT_TIMEOUT        => 12,
+            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_FOLLOWLOCATION => true,
+        ]);
+        $postHtml = (string) (curl_exec($chPost) ?: '');
+        curl_close($chPost);
+        $postCsrf = reseller_extract_csrf_from_html($postHtml);
+        if ($postCsrf !== '') {
+            @file_put_contents($csrfFile, $postCsrf, LOCK_EX);
+        }
+    }
     return $res;
 }
 
@@ -206,7 +273,7 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
     }
 
     $url = $base . '/' . ltrim($endpoint, '/');
-    $csrf = $useSession ? reseller_extract_csrf_from_cookie(reseller_cookie_file()) : '';
+    $csrf = $useSession ? reseller_saved_csrf() : '';
     $headers = reseller_browser_headers($base, $csrf);
     if (!$useSession) {
         $headers[] = 'Authorization: Bearer ' . $token;
