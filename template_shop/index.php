@@ -121,14 +121,29 @@ function shop_home_view(array $user, bool $isAdmin): array
 
     $rows = [
         [['text' => '🛒 مشاهده محصولات و خرید', 'callback_data' => 's_cats', 'style' => 'success']],
-        [
-            ['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders', 'style' => 'primary'],
-            ['text' => '💳 کیف پول و کد هدیه', 'callback_data' => 's_wallet', 'style' => 'success'],
-        ],
-        [
-            ['text' => '🤝 زیرمجموعه‌گیری', 'callback_data' => 's_referral', 'style' => 'primary'],
-            ['text' => '🎫 تیکت پشتیبانی', 'callback_data' => 's_tickets', 'style' => 'primary'],
-        ],
+    ];
+
+    // Quick VIP buttons for Telegram & Instagram hubs if they have active priced items
+    $hubRow = [];
+    $tgCat = sdb()->query("SELECT c.id FROM categories c INNER JOIN products p ON p.category_id = c.id WHERE c.section_key = 'telegram' AND p.is_active = 1 AND p.price_toman > 0 LIMIT 1")->fetchColumn();
+    if ($tgCat) {
+        $hubRow[] = ['text' => '✈️ محصولات تلگرام', 'callback_data' => 's_cat_' . $tgCat, 'style' => 'primary'];
+    }
+    $igCat = sdb()->query("SELECT c.id FROM categories c INNER JOIN products p ON p.category_id = c.id WHERE c.section_key = 'instagram' AND p.is_active = 1 AND p.price_toman > 0 LIMIT 1")->fetchColumn();
+    if ($igCat) {
+        $hubRow[] = ['text' => '📸 خدمات اینستاگرام', 'callback_data' => 's_cat_' . $igCat, 'style' => 'success'];
+    }
+    if (!empty($hubRow)) {
+        $rows[] = $hubRow;
+    }
+
+    $rows[] = [
+        ['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders', 'style' => 'primary'],
+        ['text' => '💳 کیف پول و کد هدیه', 'callback_data' => 's_wallet', 'style' => 'success'],
+    ];
+    $rows[] = [
+        ['text' => '🤝 زیرمجموعه‌گیری', 'callback_data' => 's_referral', 'style' => 'primary'],
+        ['text' => '🎫 تیکت پشتیبانی', 'callback_data' => 's_tickets', 'style' => 'primary'],
     ];
 
     $customBtns = sdb()->query("SELECT * FROM custom_buttons WHERE is_active = 1 ORDER BY sort_order ASC, id ASC")->fetchAll();
@@ -185,6 +200,10 @@ function shop_admin_panel(?string $notice = null): array
     $kb = [
         'inline_keyboard' => [
             [
+                ['text' => '✈️ محصولات تلگرام', 'callback_data' => 'sa_hub_telegram', 'style' => 'primary'],
+                ['text' => '📸 خدمات اینستاگرام', 'callback_data' => 'sa_hub_instagram', 'style' => 'success'],
+            ],
+            [
                 ['text' => '📁 دسته‌بندی‌ها', 'callback_data' => 'sa_cats', 'style' => 'primary'],
                 ['text' => '🛍 محصولات و انبار', 'callback_data' => 'sa_prods', 'style' => 'success'],
             ],
@@ -193,7 +212,7 @@ function shop_admin_panel(?string $notice = null): array
                 ['text' => '🎨 دکمه‌های دلخواه', 'callback_data' => 'sa_cbtns', 'style' => 'primary'],
             ],
             [
-                ['text' => '🏷 کدهای تخفیف', 'callback_data' => 'sa_discounts', 'style' => 'primary'],
+                ['text' => '🏷 کدهای تخفیف (تومانی)', 'callback_data' => 'sa_discounts', 'style' => 'primary'],
                 ['text' => '🎁 کدهای هدیه', 'callback_data' => 'sa_gifts', 'style' => 'success'],
             ],
             [
@@ -205,7 +224,7 @@ function shop_admin_panel(?string $notice = null): array
                 ['text' => '📊 گپ گزارشات', 'callback_data' => 'sa_report_ch', 'style' => 'primary'],
             ],
             [
-                ['text' => '🤝 پورسانت (' . s_get('referral_commission_pct', '5') . '%)', 'callback_data' => 'sa_ref_pct', 'style' => 'primary'],
+                ['text' => '🤝 پاداش دعوت: ' . number_format((int) s_get('referral_reward_toman', '20000')) . ' ت', 'callback_data' => 'sa_ref_amt', 'style' => 'primary'],
                 ['text' => '💵 دلار: ' . (s_get('show_usd_rate', '1') === '1' ? 'روشن' : 'خاموش'), 'callback_data' => 'sa_toggle_usd', 'style' => 'primary'],
             ],
             [
@@ -661,11 +680,11 @@ if ($cb) {
             $me = stg('getMe');
             $bUname = (string) ($me['result']['username'] ?? '');
         }
-        $pct  = (int) s_get('referral_commission_pct', '5');
+        $reward = (int) s_get('referral_reward_toman', '20000');
         $link = "https://t.me/{$bUname}?start=ref_{$fromId}";
         $txt = "🤝 <b>سیستم زیرمجموعه‌گیری و کسب درآمد</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
-            . "💰 درصد پورسانت از هر خرید زیرمجموعه: <b>{$pct}%</b>\n"
+            . "💰 پاداش ثابت از هر خرید زیرمجموعه: <code>" . sfmt($reward) . "</code>\n"
             . "👥 تعداد زیرمجموعه‌های شما: <b>{$user['referral_count']} نفر</b>\n"
             . "💵 کل درآمد شما: <code>" . sfmt((int) $user['referral_earnings']) . "</code>\n\n"
             . "🔗 <b>لینک دعوت اختصاصی شما:</b>\n<code>{$link}</code>";
@@ -777,9 +796,77 @@ if ($cb) {
             stg_edit($chatId, $msgId, "📊 <b>تنظیم گپ/کانال گزارشات و بکاپ</b>\nفعلی: <code>" . sh($cur) . "</code>\n\nشناسه عددی گپ/کانال (مثل <code>-100123456789</code>) را بفرستید.\nبرای خاموش کردن <code>off</code> بفرستید.", ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
             exit('OK');
         }
-        if ($cbData === 'sa_ref_pct') {
-            s_set_step($fromId, 'sa_await_ref_pct');
-            stg_edit($chatId, $msgId, "🤝 درصد پورسانت زیرمجموعه‌گیری (عدد بین ۰ تا ۵۰) را ارسال کنید:", ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
+        if ($cbData === 'sa_ref_amt' || $cbData === 'sa_ref_pct') {
+            s_set_step($fromId, 'sa_await_ref_amt');
+            stg_edit($chatId, $msgId, "🤝 <b>تنظیم پاداش ثابت زیرمجموعه‌گیری (به تومان)</b>\n\nمبلغ دقیق را به تومان ارسال کنید (مثلاً <code>20000</code> یا برای خاموش کردن <code>0</code>):", ['inline_keyboard' => [[['text' => '🔙 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
+            exit('OK');
+        }
+
+        // Dedicated Telegram & Instagram Service Hubs
+        if ($cbData === 'sa_hub_telegram' || $cbData === 'sa_hub_instagram') {
+            $sec = $cbData === 'sa_hub_telegram' ? 'telegram' : 'instagram';
+            $catId = s_ensure_service_hub($sec);
+            $st = sdb()->prepare('SELECT * FROM products WHERE category_id = ? ORDER BY id ASC');
+            $st->execute([$catId]);
+            $items = $st->fetchAll();
+            $rows = [];
+            foreach ($items as $it) {
+                $active = (int) $it['is_active'] === 1 && (int) $it['price_toman'] > 0;
+                $ic = $active ? '🟢' : '⚪️';
+                $pTxt = (int) $it['price_toman'] > 0 ? sfmt((int) $it['price_toman']) : '[تعیین قیمت]';
+                $rows[] = [[
+                    'text'          => "{$ic} {$it['title']} — {$pTxt}",
+                    'callback_data' => 'sa_hitem_' . $it['id'],
+                    'style'         => $active ? 'success' : 'primary',
+                ]];
+            }
+            $rows[] = [['text' => '➕ افزودن مورد جدید به این بخش', 'callback_data' => "sa_prod_add_cat_{$catId}", 'style' => 'success']];
+            $rows[] = [['text' => '🔙 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']];
+            $hTitle = $sec === 'telegram' ? '✈️ مدیریت محصولات و اشتراک‌های تلگرام' : '📸 مدیریت خدمات اینستاگرام (تیک آبی، بازیابی و...)';
+            stg_edit($chatId, $msgId, "<b>{$hTitle}</b>\n━━━━━━━━━━━━━━━━━━━━\nروی هر مورد بزنید تا قیمت دقیق آن را به تومان ثبت کنید 👇", ['inline_keyboard' => $rows]);
+            exit('OK');
+        }
+
+        if (preg_match('/^sa_hitem_(\d+)$/', $cbData, $m)) {
+            $pid = (int) $m[1];
+            $it = sdb()->query("SELECT * FROM products WHERE id = {$pid} LIMIT 1")->fetch();
+            if ($it) {
+                $catSec = sdb()->query("SELECT section_key FROM categories WHERE id = " . (int) $it['category_id'] . " LIMIT 1")->fetchColumn();
+                $backCb = $catSec === 'instagram' ? 'sa_hub_instagram' : ($catSec === 'telegram' ? 'sa_hub_telegram' : 'sa_prods');
+                $active = (int) $it['is_active'] === 1;
+                $txt = "🛍 <b>" . sh((string) $it['title']) . "</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+                    . "💰 قیمت فعلی: <code>" . ((int) $it['price_toman'] > 0 ? sfmt((int) $it['price_toman']) : 'تعیین نشده') . "</code>\n"
+                    . "📌 وضعیت نمایش: " . ($active ? '🟢 <b>فعال در فروشگاه</b>' : '🔴 <b>غیرفعال (مخفی)</b>') . "\n"
+                    . "📝 سوال دریافتی از مشتری:\n<code>" . sh((string) ($it['input_prompt'] ?: 'آیدی یا مشخصات خود را بفرستید:')) . "</code>";
+                $kb = ['inline_keyboard' => [
+                    [['text' => '💰 ثبت / تغییر قیمت دقیق (تومان)', 'callback_data' => "sa_hprice_{$pid}", 'style' => 'success']],
+                    [['text' => '✏️ ویرایش سوال دریافتی از مشتری', 'callback_data' => "sa_hprompt_{$pid}", 'style' => 'primary']],
+                    [['text' => '🖼 تنظیم عکس', 'callback_data' => "sa_prod_photo_{$pid}", 'style' => 'primary'], ['text' => $active ? '🔴 غیرفعال کردن' : '🟢 فعال کردن', 'callback_data' => "sa_htoggle_{$pid}", 'style' => $active ? 'danger' : 'success']],
+                    [['text' => '🗑 حذف این مورد', 'callback_data' => "sa_prod_del_{$pid}", 'style' => 'danger']],
+                    [['text' => '🔙 بازگشت به لیست بخش', 'callback_data' => $backCb, 'style' => 'primary']],
+                ]];
+                stg_edit($chatId, $msgId, $txt, $kb);
+            }
+            exit('OK');
+        }
+        if (preg_match('/^sa_hprice_(\d+)$/', $cbData, $m)) {
+            $pid = (int) $m[1];
+            s_set_step($fromId, 'sa_await_hprice', ['pid' => $pid]);
+            stg_edit($chatId, $msgId, "💰 قیمت دقیق را به <b>تومان</b> ارسال کنید (مثال: <code>490000</code>):\n\n✅ پس از ثبت قیمت، این مورد به‌صورت خودکار در فروشگاه فعال می‌شود.", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => "sa_hitem_{$pid}", 'style' => 'danger']]]]);
+            exit('OK');
+        }
+        if (preg_match('/^sa_hprompt_(\d+)$/', $cbData, $m)) {
+            $pid = (int) $m[1];
+            s_set_step($fromId, 'sa_await_hprompt', ['pid' => $pid]);
+            stg_edit($chatId, $msgId, "✏️ متنی که موقع خرید از مشتری پرسیده می‌شود را ارسال کنید:\nمثال: <code>آیدی پیج اینستاگرام خود را با @ بفرستید</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => "sa_hitem_{$pid}", 'style' => 'danger']]]]);
+            exit('OK');
+        }
+        if (preg_match('/^sa_htoggle_(\d+)$/', $cbData, $m)) {
+            $pid = (int) $m[1];
+            $cur = (int) sdb()->query("SELECT is_active FROM products WHERE id = {$pid} LIMIT 1")->fetchColumn();
+            sdb()->prepare('UPDATE products SET is_active = ? WHERE id = ?')->execute([$cur ? 0 : 1, $pid]);
+            $p = shop_admin_panel($cur ? '🔴 خدمت غیرفعال شد.' : '🟢 خدمت فعال شد.');
+            stg_edit($chatId, $msgId, $p['text'], $p['kb']);
             exit('OK');
         }
         if ($cbData === 'sa_card') {
@@ -950,9 +1037,41 @@ if ($cb) {
             exit('OK');
         }
         if (preg_match('/^sa_ptype_(\d+)_(stock|custom_input|file|manual)$/', $cbData, $m)) {
-            s_set_step($fromId, 'sa_await_prod', ['cat_id' => (int) $m[1], 'dtype' => $m[2]]);
-            $extra = $m[2] === 'custom_input' ? "\nخط چهارم (اختیاری): سوالی که از مشتری پرسیده شود (مثلاً آیدی تلگرام یا UID بازی)" : '';
-            stg_edit($chatId, $msgId, "🛍 <b>افزودن محصول جدید</b>\n\nدر خطوط جداگانه بفرستید:\n<code>نام محصول\nقیمت (تومان مثل 450000 یا دلاری مثل 2.5$)\nتوضیحات کوتاه محصول</code>{$extra}", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+            s_set_step($fromId, 'sa_w_title', ['cat_id' => (int) $m[1], 'dtype' => $m[2]]);
+            stg_edit($chatId, $msgId, "1️⃣ <b>نام محصول را ارسال کنید:</b>\nمثال: <code>اکانت یک ماهه تلگرام پریمیوم</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+            exit('OK');
+        }
+        if ($cbData === 'sa_w_skip_desc' && ($user['step'] ?? '') === 'sa_w_desc') {
+            $sd = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            $sd['desc'] = '';
+            $dtype = (string) ($sd['dtype'] ?? 'stock');
+            if ($dtype === 'custom_input') {
+                s_set_step($fromId, 'sa_w_prompt', $sd);
+                stg_edit($chatId, $msgId, "4️⃣ <b>موقع خرید چه سوالی از مشتری پرسیده شود؟</b>\nمثال: <code>آیدی تلگرام خود را با @ ارسال کنید</code>", ['inline_keyboard' => [[['text' => '✅ استفاده از متن پیش‌فرض', 'callback_data' => 'sa_w_def_prompt', 'style' => 'success']], [['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+            } else {
+                sdb()->prepare('INSERT INTO products (category_id, title, price_toman, description, delivery_type, is_active) VALUES (?, ?, ?, ?, ?, 1)')
+                    ->execute([(int) $sd['cat_id'], (string) $sd['title'], (int) $sd['price'], '', $dtype]);
+                $newPid = (int) sdb()->lastInsertId();
+                if ($dtype === 'stock') {
+                    s_set_step($fromId, 'sa_await_stock', ['pid' => $newPid]);
+                    stg_edit($chatId, $msgId, "✅ محصول <b>" . sh((string) $sd['title']) . "</b> ثبت شد!\n\n4️⃣ <b>موجودی انبار را ارسال کنید</b> (هر خط یک اکانت یا آپلود فایل <code>.txt</code>):", ['inline_keyboard' => [[['text' => '⏭ فعلاً موجودی ندارم (اتمام)', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'primary']]]]);
+                } elseif ($dtype === 'file') {
+                    s_set_step($fromId, 'sa_await_prod_file', ['pid' => $newPid]);
+                    stg_edit($chatId, $msgId, "✅ محصول <b>" . sh((string) $sd['title']) . "</b> ثبت شد!\n\n4️⃣ <b>فایل محصول را ارسال کنید:</b>", ['inline_keyboard' => [[['text' => '⏭ بعداً آپلود می‌کنم', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'primary']]]]);
+                } else {
+                    s_set_step($fromId, 'none');
+                    stg_edit($chatId, $msgId, "✅ محصول <b>" . sh((string) $sd['title']) . "</b> با قیمت <code>" . sfmt((int) $sd['price']) . "</code> با موفقیت ساخته شد!", ['inline_keyboard' => [[['text' => '🛍 مشاهده محصول', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'success'], ['text' => '👑 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
+                }
+            }
+            exit('OK');
+        }
+        if ($cbData === 'sa_w_def_prompt' && ($user['step'] ?? '') === 'sa_w_prompt') {
+            $sd = $user['step_data'] ? (json_decode((string) $user['step_data'], true) ?: []) : [];
+            sdb()->prepare('INSERT INTO products (category_id, title, price_toman, description, delivery_type, input_prompt, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)')
+                ->execute([(int) $sd['cat_id'], (string) $sd['title'], (int) $sd['price'], (string) ($sd['desc'] ?? ''), 'custom_input', 'لطفاً آیدی یا مشخصات مورد نظر خود را ارسال کنید:']);
+            $newPid = (int) sdb()->lastInsertId();
+            s_set_step($fromId, 'none');
+            stg_edit($chatId, $msgId, "✅ محصول <b>" . sh((string) $sd['title']) . "</b> با قیمت <code>" . sfmt((int) $sd['price']) . "</code> ساخته شد!", ['inline_keyboard' => [[['text' => '🛍 مدیریت محصول', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'success'], ['text' => '👑 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
             exit('OK');
         }
         if (preg_match('/^sa_prod_view_(\d+)$/', $cbData, $m)) {
@@ -1034,17 +1153,18 @@ if ($cb) {
         // Discount codes
         if ($cbData === 'sa_discounts') {
             $codes = sdb()->query('SELECT * FROM discount_codes ORDER BY id DESC LIMIT 15')->fetchAll();
-            $rows  = [[['text' => '➕ ساخت کد تخفیف جدید', 'callback_data' => 'sa_disc_add', 'style' => 'success']]];
+            $rows  = [[['text' => '➕ ساخت کد تخفیف (مبلغ دقیق تومان)', 'callback_data' => 'sa_disc_add', 'style' => 'success']]];
             foreach ($codes as $d) {
-                $rows[] = [['text' => "🗑 {$d['code']} ({$d['percent']}% | {$d['used_count']}/{$d['max_uses']})", 'callback_data' => 'sa_disc_del_' . $d['id'], 'style' => 'danger']];
+                $valTxt = (int) ($d['amount_toman'] ?? 0) > 0 ? sfmt((int) $d['amount_toman']) : "{$d['percent']}%";
+                $rows[] = [['text' => "🗑 {$d['code']} ({$valTxt} | {$d['used_count']}/{$d['max_uses']})", 'callback_data' => 'sa_disc_del_' . $d['id'], 'style' => 'danger']];
             }
             $rows[] = [['text' => '🔙 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']];
-            stg_edit($chatId, $msgId, '🏷 <b>مدیریت کدهای تخفیف</b>', ['inline_keyboard' => $rows]);
+            stg_edit($chatId, $msgId, '🏷 <b>مدیریت کدهای تخفیف (مبلغ ثابت تومانی)</b>', ['inline_keyboard' => $rows]);
             exit('OK');
         }
         if ($cbData === 'sa_disc_add') {
-            s_set_step($fromId, 'sa_await_disc');
-            stg_edit($chatId, $msgId, "🏷 کد تخفیف، درصد و سقف استفاده را با فاصله بفرستید:\nمثال: <code>OFF20 20 50</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_discounts', 'style' => 'danger']]]]);
+            s_set_step($fromId, 'sa_d_code');
+            stg_edit($chatId, $msgId, "1️⃣ <b>نام کد تخفیف را ارسال کنید:</b>\nمثال: <code>OFF50</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_discounts', 'style' => 'danger']]]]);
             exit('OK');
         }
         if (preg_match('/^sa_disc_del_(\d+)$/', $cbData, $m)) {
@@ -1251,8 +1371,15 @@ if ($step === 's_await_disc') {
         stg_send($chatId, '❌ کد تخفیف نامعتبر یا منقضی شده است.', ['inline_keyboard' => [[['text' => '🔙 بازگشت به محصول', 'callback_data' => "s_prod_{$pid}_{$qty}", 'style' => 'primary']]]]);
         exit('OK');
     }
-    $final = max(1000, (int) round((s_product_unit_price($prod) * $qty) * (100 - (int) $disc['percent']) / 100));
-    stg_send($chatId, "✅ کد تخفیف <b>{$disc['percent']}%</b> اعمال شد! مبلغ نهایی: <code>" . sfmt($final) . "</code>");
+    $baseTot = s_product_unit_price($prod) * $qty;
+    $dAmt = (int) ($disc['amount_toman'] ?? 0);
+    if ($dAmt > 0) {
+        $final = max(1000, $baseTot - $dAmt);
+        stg_send($chatId, "✅ کد تخفیف <b>" . sfmt($dAmt) . "</b> اعمال شد! مبلغ نهایی: <code>" . sfmt($final) . "</code>");
+    } else {
+        $final = max(1000, (int) round($baseTot * (100 - (int) $disc['percent']) / 100));
+        stg_send($chatId, "✅ کد تخفیف <b>{$disc['percent']}%</b> اعمال شد! مبلغ نهایی: <code>" . sfmt($final) . "</code>");
+    }
     shop_create_invoice($chatId, $fromId, $final, $pid, $code, $qty, null);
     exit('OK');
 }
@@ -1304,11 +1431,32 @@ if ($isAdmin) {
         stg_send($chatId, $p['text'], $p['kb']);
         exit('OK');
     }
-    if ($step === 'sa_await_ref_pct') {
+    if ($step === 'sa_await_ref_amt' || $step === 'sa_await_ref_pct') {
         s_set_step($fromId, 'none');
-        $pct = max(0, min(50, s_parse_int($text)));
-        s_set('referral_commission_pct', (string) $pct);
-        $p = shop_admin_panel("✅ درصد پورسانت روی <b>{$pct}%</b> تنظیم شد.");
+        $amt = max(0, s_parse_int($text));
+        s_set('referral_reward_toman', (string) $amt);
+        $p = shop_admin_panel($amt > 0 ? "✅ پاداش ثابت دعوت روی <code>" . sfmt($amt) . "</code> تنظیم شد." : '❌ پاداش دعوت خاموش شد.');
+        stg_send($chatId, $p['text'], $p['kb']);
+        exit('OK');
+    }
+    if ($step === 'sa_await_hprice') {
+        $pid = (int) ($stepData['pid'] ?? 0);
+        s_set_step($fromId, 'none');
+        $pr = s_parse_int($text);
+        if ($pr > 0) {
+            sdb()->prepare('UPDATE products SET price_toman = ?, price_usd = NULL, is_active = 1 WHERE id = ?')->execute([$pr, $pid]);
+            $p = shop_admin_panel('✅ قیمت دقیق روی <code>' . sfmt($pr) . '</code> ثبت و در فروشگاه فعال شد!');
+        } else {
+            $p = shop_admin_panel('❌ مبلغ نامعتبر است.');
+        }
+        stg_send($chatId, $p['text'], $p['kb']);
+        exit('OK');
+    }
+    if ($step === 'sa_await_hprompt') {
+        $pid = (int) ($stepData['pid'] ?? 0);
+        s_set_step($fromId, 'none');
+        sdb()->prepare('UPDATE products SET input_prompt = ? WHERE id = ?')->execute([trim($text), $pid]);
+        $p = shop_admin_panel('✅ سوال دریافتی از مشتری بروزرسانی شد.');
         stg_send($chatId, $p['text'], $p['kb']);
         exit('OK');
     }
@@ -1375,36 +1523,59 @@ if ($isAdmin) {
         stg_send($chatId, $p['text'], $p['kb']);
         exit('OK');
     }
-    if ($step === 'sa_await_prod') {
-        $catId = (int) ($stepData['cat_id'] ?? 0);
-        $dType = (string) ($stepData['dtype'] ?? 'stock');
-        s_set_step($fromId, 'none');
-        $lines = array_values(array_filter(array_map('trim', explode("\n", $text))));
-        if (count($lines) < 2) {
-            $p = shop_admin_panel('❌ حداقل ۲ خط (نام محصول و قیمت) ارسال کنید.');
-            stg_send($chatId, $p['text'], $p['kb']);
+    // Step-by-step Product Creation Wizard
+    if ($step === 'sa_w_title') {
+        $title = trim($text);
+        if ($title === '') {
+            stg_send($chatId, '❌ لطفاً نام محصول را ارسال کنید:');
             exit('OK');
         }
-        $title = $lines[0];
-        $pRaw  = s_norm_digits($lines[1]);
-        $priceUsd = null;
-        $priceToman = 0;
-        if (str_contains($pRaw, '$')) {
-            $priceUsd = (float) preg_replace('/[^0-9.]/', '', $pRaw);
-        } else {
-            $priceToman = s_parse_int($pRaw);
+        $stepData['title'] = $title;
+        s_set_step($fromId, 'sa_w_price', $stepData);
+        stg_send($chatId, "2️⃣ <b>قیمت دقیق «" . sh($title) . "» را به تومان ارسال کنید:</b>\nمثال: <code>450000</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+        exit('OK');
+    }
+    if ($step === 'sa_w_price') {
+        $pr = s_parse_int($text);
+        if ($pr <= 0) {
+            stg_send($chatId, '❌ قیمت نامعتبر است. عدد را به تومان ارسال کنید (مثال: <code>450000</code>):');
+            exit('OK');
         }
-        $desc = $lines[2] ?? '';
-        $inpPrompt = ($dType === 'custom_input') ? ($lines[3] ?? 'لطفاً آیدی تلگرام یا UID خود را ارسال کنید:') : null;
-        sdb()->prepare('INSERT INTO products (category_id, title, price_toman, price_usd, description, delivery_type, input_prompt) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$catId, $title, $priceToman, $priceUsd, $desc, $dType, $inpPrompt]);
+        $stepData['price'] = $pr;
+        s_set_step($fromId, 'sa_w_desc', $stepData);
+        stg_send($chatId, "3️⃣ <b>توضیحات کوتاه محصول را ارسال کنید:</b>\nیا روی دکمه رد شدن بزنید 👇", ['inline_keyboard' => [[['text' => '⏭ بدون توضیحات (مرحله بعد)', 'callback_data' => 'sa_w_skip_desc', 'style' => 'primary']], [['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+        exit('OK');
+    }
+    if ($step === 'sa_w_desc') {
+        $stepData['desc'] = trim($text);
+        $dtype = (string) ($stepData['dtype'] ?? 'stock');
+        if ($dtype === 'custom_input') {
+            s_set_step($fromId, 'sa_w_prompt', $stepData);
+            stg_send($chatId, "4️⃣ <b>موقع خرید چه سوالی از مشتری پرسیده شود؟</b>\nمثال: <code>آیدی تلگرام خود را با @ ارسال کنید</code>", ['inline_keyboard' => [[['text' => '✅ استفاده از متن پیش‌فرض', 'callback_data' => 'sa_w_def_prompt', 'style' => 'success']], [['text' => '❌ انصراف', 'callback_data' => 'sa_prods', 'style' => 'danger']]]]);
+        } else {
+            sdb()->prepare('INSERT INTO products (category_id, title, price_toman, description, delivery_type, is_active) VALUES (?, ?, ?, ?, ?, 1)')
+                ->execute([(int) $stepData['cat_id'], (string) $stepData['title'], (int) $stepData['price'], (string) $stepData['desc'], $dtype]);
+            $newPid = (int) sdb()->lastInsertId();
+            if ($dtype === 'stock') {
+                s_set_step($fromId, 'sa_await_stock', ['pid' => $newPid]);
+                stg_send($chatId, "✅ محصول <b>" . sh((string) $stepData['title']) . "</b> ثبت شد!\n\n4️⃣ <b>موجودی انبار را ارسال کنید</b> (هر خط یک اکانت یا آپلود فایل <code>.txt</code>):", ['inline_keyboard' => [[['text' => '⏭ فعلاً موجودی ندارم (اتمام)', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'primary']]]]);
+            } elseif ($dtype === 'file') {
+                s_set_step($fromId, 'sa_await_prod_file', ['pid' => $newPid]);
+                stg_send($chatId, "✅ محصول <b>" . sh((string) $stepData['title']) . "</b> ثبت شد!\n\n4️⃣ <b>فایل محصول را ارسال کنید:</b>", ['inline_keyboard' => [[['text' => '⏭ بعداً آپلود می‌کنم', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'primary']]]]);
+            } else {
+                s_set_step($fromId, 'none');
+                stg_send($chatId, "✅ محصول <b>" . sh((string) $stepData['title']) . "</b> با قیمت <code>" . sfmt((int) $stepData['price']) . "</code> با موفقیت ساخته شد!", ['inline_keyboard' => [[['text' => '🛍 مشاهده محصول', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'success'], ['text' => '👑 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
+            }
+        }
+        exit('OK');
+    }
+    if ($step === 'sa_w_prompt') {
+        $prompt = trim($text) ?: 'لطفاً آیدی یا مشخصات مورد نظر خود را ارسال کنید:';
+        sdb()->prepare('INSERT INTO products (category_id, title, price_toman, description, delivery_type, input_prompt, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)')
+            ->execute([(int) $stepData['cat_id'], (string) $stepData['title'], (int) $stepData['price'], (string) ($stepData['desc'] ?? ''), 'custom_input', $prompt]);
         $newPid = (int) sdb()->lastInsertId();
-        stg_send($chatId, "✅ محصول <b>" . sh($title) . "</b> اضافه شد!", [
-            'inline_keyboard' => [
-                [['text' => '➕ شارژ انبار / تنظیم فایل یا عکس', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'success']],
-                [['text' => '👑 پنل مدیریت فروشگاه', 'callback_data' => 'sa_panel', 'style' => 'primary']],
-            ],
-        ]);
+        s_set_step($fromId, 'none');
+        stg_send($chatId, "✅ محصول <b>" . sh((string) $stepData['title']) . "</b> با قیمت <code>" . sfmt((int) $stepData['price']) . "</code> ساخته شد!", ['inline_keyboard' => [[['text' => '🛍 مدیریت محصول', 'callback_data' => "sa_prod_view_{$newPid}", 'style' => 'success'], ['text' => '👑 پنل مدیریت', 'callback_data' => 'sa_panel', 'style' => 'primary']]]]);
         exit('OK');
     }
     if ($step === 'sa_await_stock') {
@@ -1482,16 +1653,35 @@ if ($isAdmin) {
         stg_send($chatId, $p['text'], $p['kb']);
         exit('OK');
     }
-    if ($step === 'sa_await_disc') {
+    // Step-by-step Exact Toman Discount Code Wizard
+    if ($step === 'sa_d_code') {
+        $code = strtoupper(trim($text));
+        if ($code === '') {
+            stg_send($chatId, '❌ کد تخفیف معتبر نیست:');
+            exit('OK');
+        }
+        s_set_step($fromId, 'sa_d_amt', ['code' => $code]);
+        stg_send($chatId, "2️⃣ <b>مبلغ دقیق تخفیف به تومان را ارسال کنید:</b>\nمثال: <code>50000</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_discounts', 'style' => 'danger']]]]);
+        exit('OK');
+    }
+    if ($step === 'sa_d_amt') {
+        $amt = s_parse_int($text);
+        if ($amt < 1000) {
+            stg_send($chatId, '❌ مبلغ تخفیف باید حداقل ۱,۰۰۰ تومان باشد:');
+            exit('OK');
+        }
+        $stepData['amt'] = $amt;
+        s_set_step($fromId, 'sa_d_max', $stepData);
+        stg_send($chatId, "3️⃣ <b>سقف تعداد استفاده را ارسال کنید:</b>\nمثال: <code>20</code>", ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'sa_discounts', 'style' => 'danger']]]]);
+        exit('OK');
+    }
+    if ($step === 'sa_d_max') {
+        $max = max(1, s_parse_int($text));
+        $code = (string) ($stepData['code'] ?? '');
+        $amt  = (int) ($stepData['amt'] ?? 0);
         s_set_step($fromId, 'none');
-        $parts = preg_split('/\s+/', trim(s_norm_digits($text)));
-        if (count($parts) >= 2) {
-            $code = strtoupper((string) $parts[0]);
-            $pct  = min(99, max(1, (int) $parts[1]));
-            $max  = max(1, (int) ($parts[2] ?? 100));
-            sdb()->prepare('INSERT INTO discount_codes (code, percent, max_uses) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE percent = VALUES(percent), max_uses = VALUES(max_uses)')->execute([$code, $pct, $max]);
-            $p = shop_admin_panel("✅ کد تخفیف <code>{$code}</code> ({$pct}%) ساخته شد.");
-        } else $p = shop_admin_panel('❌ فرمت نامعتبر است.');
+        sdb()->prepare('INSERT INTO discount_codes (code, percent, amount_toman, max_uses) VALUES (?, 0, ?, ?) ON DUPLICATE KEY UPDATE percent = 0, amount_toman = VALUES(amount_toman), max_uses = VALUES(max_uses)')->execute([$code, $amt, $max]);
+        $p = shop_admin_panel("✅ کد تخفیف <code>{$code}</code> به مبلغ ثابت <code>" . sfmt($amt) . "</code> (سقف {$max}) ساخته شد.");
         stg_send($chatId, $p['text'], $p['kb']);
         exit('OK');
     }

@@ -338,8 +338,8 @@ function s_gen_unique_amount(int $base): int
 
 function s_credit_referral(int $buyerId, int $paidAmount, string $orderCode): void
 {
-    $pct = (int) s_get('referral_commission_pct', '5');
-    if ($pct <= 0 || $paidAmount <= 0) {
+    $reward = (int) s_get('referral_reward_toman', '20000');
+    if ($reward <= 0 || $paidAmount <= 0) {
         return;
     }
     $st = sdb()->prepare('SELECT referred_by FROM users WHERE id = ? LIMIT 1');
@@ -348,22 +348,61 @@ function s_credit_referral(int $buyerId, int $paidAmount, string $orderCode): vo
     if ($refId <= 0 || $refId === $buyerId) {
         return;
     }
-    $comm = (int) floor(($paidAmount * $pct) / 100);
-    if ($comm < 500) {
-        return;
-    }
     sdb()->prepare('UPDATE users SET balance = balance + ?, referral_earnings = referral_earnings + ? WHERE id = ?')
-        ->execute([$comm, $comm, $refId]);
+        ->execute([$reward, $reward, $refId]);
     @stg_send(
         $refId,
-        "💰 <b>پورسانت زیرمجموعه‌گیری واریز شد!</b>\n"
+        "💰 <b>پاداش دعوت شما واریز شد!</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "🛍 خرید از زیرمجموعه شما (فاکتور <code>{$orderCode}</code>)\n"
-        . "💵 پورسانت ({$pct}%): <code>" . sfmt($comm) . "</code>\n"
+        . "💵 مبلغ پاداش ثابت: <code>" . sfmt($reward) . "</code>\n"
         . "✅ مبلغ به کیف پول شما اضافه شد.",
         ['inline_keyboard' => [[['text' => '🤝 پنل زیرمجموعه‌گیری', 'callback_data' => 's_referral', 'style' => 'success']]]]
     );
-    s_report('پورسانت زیرمجموعه', "👤 معرف: <code>{$refId}</code>\n🛒 خریدار: <code>{$buyerId}</code>\n💰 پورسانت: <code>" . sfmt($comm) . "</code>");
+    s_report('پاداش زیرمجموعه', "👤 معرف: <code>{$refId}</code>\n🛒 خریدار: <code>{$buyerId}</code>\n💰 پاداش: <code>" . sfmt($reward) . "</code>");
+}
+
+function s_ensure_service_hub(string $sectionKey): int
+{
+    $pdo = sdb();
+    $isTg = ($sectionKey === 'telegram');
+    $catTitle = $isTg ? '✈️ محصولات و خدمات تلگرام' : '📸 خدمات اینستاگرام و شبکه‌های اجتماعی';
+
+    $st = $pdo->prepare('SELECT id FROM categories WHERE section_key = ? LIMIT 1');
+    $st->execute([$sectionKey]);
+    $catId = (int) ($st->fetchColumn() ?: 0);
+    if ($catId <= 0) {
+        $pdo->prepare('INSERT INTO categories (title, section_key, is_active, sort_order) VALUES (?, ?, 1, ?)')->execute([$catTitle, $sectionKey, $isTg ? 1 : 2]);
+        $catId = (int) $pdo->lastInsertId();
+    }
+
+    $presets = $isTg ? [
+        ['tg_prem_1m',    '⭐️ اشتراک تلگرام پریمیوم ۱ ماهه',          'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_prem_3m',    '⭐️ اشتراک تلگرام پریمیوم ۳ ماهه',          'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_prem_6m',    '⭐️ اشتراک تلگرام پریمیوم ۶ ماهه',          'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_prem_12m',   '⭐️ اشتراک تلگرام پریمیوم ۱ ساله',          'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_stars_100',  '✨ ۱۰۰ استارز تلگرام (Telegram Stars)',    'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_stars_500',  '✨ ۵۰۰ استارز تلگرام (Telegram Stars)',    'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_stars_1000', '✨ ۱۰۰۰ استارز تلگرام (Telegram Stars)',   'آیدی تلگرام خود را (با @) ارسال کنید:'],
+        ['tg_vnum',       '📱 شماره مجازی تلگرام',                    'کشور مورد نظر یا توضیح سفارش را بنویسید:'],
+    ] : [
+        ['ig_bluetick',        '☑️ تیک آبی اینستاگرام (Meta Verified)',         'آیدی پیج اینستاگرام خود را ارسال کنید:'],
+        ['ig_recovery',        '🔓 بازیابی پیج دیسیبل / هک‌شده اینستاگرام',     'آیدی پیج و علت بسته شدن را بنویسید:'],
+        ['ig_security',        '🛡 امنیت پیج و رفع شدوبن اینستاگرام',           'آیدی پیج اینستاگرام خود را ارسال کنید:'],
+        ['ig_follow_1k',       '👥 افزایش ۱۰۰۰ فالوور باکیفیت اینستاگرام',     'لینک یا آیدی پیج عمومی را بفرستید:'],
+        ['ig_views',           '🚀 پکیج بازدید و لایک ریلز اینستاگرام',        'لینک پست یا ریلز اینستاگرام را ارسال کنید:'],
+        ['ig_unban_copyright', '⚖️ رفع ریپورت و کپی‌رایت اینستاگرام',          'آیدی پیج و متن اخطار را بفرستید:'],
+    ];
+
+    $chk = $pdo->prepare('SELECT id FROM products WHERE preset_key = ? LIMIT 1');
+    $ins = $pdo->prepare("INSERT INTO products (category_id, preset_key, title, price_toman, delivery_type, input_prompt, is_active) VALUES (?, ?, ?, 0, 'custom_input', ?, 0)");
+    foreach ($presets as [$pkey, $ptitle, $pprompt]) {
+        $chk->execute([$pkey]);
+        if (!$chk->fetchColumn()) {
+            $ins->execute([$catId, $pkey, $ptitle, $pprompt]);
+        }
+    }
+    return $catId;
 }
 
 function s_format_stock_item(array $item): string

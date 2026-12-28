@@ -26,14 +26,17 @@ CREATE TABLE IF NOT EXISTS `categories` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `title` VARCHAR(150) NOT NULL,
     `description` TEXT NULL,
+    `section_key` VARCHAR(32) NULL DEFAULT NULL,
     `sort_order` INT NOT NULL DEFAULT 0,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX `idx_cat_sec` (`section_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `products` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `category_id` INT NOT NULL,
+    `preset_key` VARCHAR(64) NULL DEFAULT NULL,
     `title` VARCHAR(180) NOT NULL,
     `description` TEXT NULL,
     `price_toman` BIGINT NOT NULL DEFAULT 0,
@@ -86,7 +89,8 @@ CREATE TABLE IF NOT EXISTS `custom_buttons` (
 CREATE TABLE IF NOT EXISTS `discount_codes` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `code` VARCHAR(50) NOT NULL UNIQUE,
-    `percent` INT NOT NULL DEFAULT 10,
+    `percent` INT NOT NULL DEFAULT 0,
+    `amount_toman` BIGINT NOT NULL DEFAULT 0,
     `max_uses` INT NOT NULL DEFAULT 100,
     `used_count` INT NOT NULL DEFAULT 0,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
@@ -178,7 +182,8 @@ INSERT IGNORE INTO `settings` (`k`, `v`) VALUES
     ('sms_webhook_secret', ''),
     ('sms_invoice_expire_min', '15'),
     ('show_usd_rate', '1'),
-    ('referral_commission_pct', '5'),
+    ('referral_commission_pct', '0'),
+    ('referral_reward_toman', '20000'),
     ('force_join_channel', ''),
     ('force_join_link', ''),
     ('report_channel', ''),

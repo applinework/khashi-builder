@@ -35,6 +35,13 @@ try {
     // ignore if already compatible
 }
 
+shop_ensure_col($pdo, 'categories', 'section_key', 'VARCHAR(32) NULL DEFAULT NULL AFTER `description`');
+shop_ensure_col($pdo, 'products', 'preset_key', 'VARCHAR(64) NULL DEFAULT NULL AFTER `category_id`');
+shop_ensure_col($pdo, 'discount_codes', 'amount_toman', 'BIGINT NOT NULL DEFAULT 0 AFTER `percent`');
+if (s_get('referral_reward_toman', '') === '') {
+    s_set('referral_reward_toman', '20000');
+}
+
 shop_ensure_col($pdo, 'invoices', 'quantity', 'INT NOT NULL DEFAULT 1 AFTER `product_id`');
 shop_ensure_col($pdo, 'invoices', 'customer_input', 'TEXT NULL AFTER `quantity`');
 
