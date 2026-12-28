@@ -188,14 +188,22 @@ if (!empty($matched['product_id'])) {
         if (!empty($matched['discount_code'])) {
             sdb()->prepare('UPDATE discount_codes SET used_count = used_count + 1 WHERE code = ?')->execute([$matched['discount_code']]);
         }
-        s_deliver_product($custId, $prod, $priceToman, $orderCode);
+        s_deliver_product(
+            $custId,
+            $prod,
+            $priceToman,
+            $orderCode,
+            max(1, (int) ($matched['quantity'] ?? 1)),
+            $matched['customer_input'] ?? null
+        );
     }
 } else {
     sdb()->prepare('UPDATE users SET balance = balance + ? WHERE id = ?')->execute([$priceToman, $custId]);
+    s_report('شارژ خودکار کیف پول', "👤 مشتری: <code>{$custId}</code>\n💰 مبلغ: <code>" . sfmt($priceToman) . "</code>\n🧾 فاکتور: <code>{$orderCode}</code>");
     stg_send(
         $custId,
         "✅ <b>کیف پول شما به‌صورت خودکار شارژ شد!</b>\n💰 مبلغ: <code>" . sfmt($priceToman) . "</code>\n🧾 کد فاکتور: <code>{$orderCode}</code>",
-        ['inline_keyboard' => [[['text' => '🛒 مشاهده محصولات فروشگاه', 'callback_data' => 's_cats', 'style' => 'success'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home']]]]
+        ['inline_keyboard' => [[['text' => '🛒 مشاهده محصولات فروشگاه', 'callback_data' => 's_cats', 'style' => 'success'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home', 'style' => 'primary']]]]
     );
 }
 

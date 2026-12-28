@@ -1,6 +1,8 @@
 <?php
 /**
- * KashiShop — Core Library (DB, Telegram Colored+Premium UI, Live USD, Stock Delivery, SMS Parser)
+ * KashiShop — Core Library
+ * DB, All-Colored Telegram UI, Live USD Pricing, Stock/File/CustomInput Delivery,
+ * Warranty Replacement, Stock Alerts, Referrals, Report Channel, SQL Backup & SMS Parser.
  */
 
 declare(strict_types=1);
@@ -37,16 +39,10 @@ function s_parse_int(string $s): int
 
 function s_get(string $k, string $default = ''): string
 {
-    static $cache = [];
-    if (array_key_exists($k, $cache)) {
-        return $cache[$k];
-    }
     $st = sdb()->prepare('SELECT v FROM settings WHERE k = ? LIMIT 1');
     $st->execute([$k]);
     $row = $st->fetch();
-    $val = ($row && $row['v'] !== null) ? (string) $row['v'] : $default;
-    $cache[$k] = $val;
-    return $val;
+    return ($row && $row['v'] !== null) ? (string) $row['v'] : $default;
 }
 
 function s_set(string $k, string $v): void
@@ -54,13 +50,25 @@ function s_set(string $k, string $v): void
     sdb()->prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)')->execute([$k, $v]);
 }
 
-function s_user_ensure(int $uid, ?string $un = null, ?string $fn = null): array
+function s_user_ensure(int $uid, ?string $un = null, ?string $fn = null, ?int $refBy = null): array
 {
     $st = sdb()->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
     $st->execute([$uid]);
     $u = $st->fetch();
     if (!$u) {
-        sdb()->prepare('INSERT INTO users (id, username, first_name) VALUES (?, ?, ?)')->execute([$uid, $un, $fn]);
+        $validRef = ($refBy !== null && $refBy > 0 && $refBy !== $uid) ? $refBy : null;
+        if ($validRef !== null) {
+            $chk = sdb()->prepare('SELECT id FROM users WHERE id = ? LIMIT 1');
+            $chk->execute([$validRef]);
+            if (!$chk->fetchColumn()) {
+                $validRef = null;
+            }
+        }
+        sdb()->prepare('INSERT INTO users (id, username, first_name, referred_by) VALUES (?, ?, ?, ?)')->execute([$uid, $un, $fn, $validRef]);
+        if ($validRef !== null) {
+            sdb()->prepare('UPDATE users SET referral_count = referral_count + 1 WHERE id = ?')->execute([$validRef]);
+            @stg_send($validRef, "🎉 یک کاربر جدید با لینک دعوت شما وارد فروشگاه شد!\nدرصد پورسانت شما از هر خرید او به‌صورت خودکار به کیف پولتان واریز می‌شود.");
+        }
         $st->execute([$uid]);
         $u = $st->fetch();
     } elseif ($un !== null || $fn !== null) {
@@ -107,12 +115,10 @@ function s_live_usd(): array
     }
 
     $toman = 0;
-    if ($toman <= 0) {
-        $j = s_http_json('https://call1.tgju.org/ajax.json');
-        $rial = (int) preg_replace('/[^0-9]/', '', (string) ($j['current']['price_dollar_rl']['p'] ?? ''));
-        if ($rial > 100000) {
-            $toman = (int) round($rial / 10);
-        }
+    $j = s_http_json('https://call1.tgju.org/ajax.json');
+    $rial = (int) preg_replace('/[^0-9]/', '', (string) ($j['current']['price_dollar_rl']['p'] ?? ''));
+    if ($rial > 100000) {
+        $toman = (int) round($rial / 10);
     }
     if ($toman <= 0) {
         $j = s_http_json('https://api.wallex.ir/v1/markets');
@@ -158,13 +164,39 @@ function s_usd_line(): string
     return '';
 }
 
+function s_product_unit_price(array $p): int
+{
+    $usd = isset($p['price_usd']) ? (float) $p['price_usd'] : 0.0;
+    if ($usd > 0) {
+        $rateInfo = s_live_usd();
+        $rate = !empty($rateInfo['toman']) ? (int) $rateInfo['toman'] : (int) s_get('fallback_usd_toman', '85000');
+        if ($rate <= 0) {
+            $rate = 85000;
+        }
+        return max(1000, (int) (round(($usd * $rate) / 1000) * 1000));
+    }
+    return max(0, (int) ($p['price_toman'] ?? 0));
+}
+
+function s_product_price_str(array $p, int $qty = 1): string
+{
+    $unit = s_product_unit_price($p);
+    $tot  = $unit * max(1, $qty);
+    $usd  = isset($p['price_usd']) ? (float) $p['price_usd'] : 0.0;
+    if ($usd > 0) {
+        $usdTot = rtrim(rtrim(number_format($usd * max(1, $qty), 2, '.', ''), '0'), '.');
+        return sfmt($tot) . " (\${$usdTot})";
+    }
+    return sfmt($tot);
+}
+
 function s_style_buttons(array $rm): array
 {
     if (empty($rm['inline_keyboard']) || !is_array($rm['inline_keyboard'])) {
         return $rm;
     }
-    $danger  = ['حذف', 'لغو', 'انصراف', 'رد', 'بن', 'ناموجود', '🗑', '❌', '🚫'];
-    $success = ['خرید', 'پرداخت', 'شارژ', 'تایید', 'افزودن', 'تحویل', 'سفارش', '✅', '💳', '➕', '🛒'];
+    $danger  = ['حذف', 'لغو', 'انصراف', 'رد', 'بن', 'ناموجود', 'خرابی', 'بستن', 'مسدود', 'خاموش', '🗑', '❌', '🚫', '🚨'];
+    $success = ['خرید', 'پرداخت', 'شارژ', 'تایید', 'افزودن', 'تحویل', 'سفارش', 'تعویض', 'موجود شد', 'روشن', 'عضو شدم', 'بکاپ', 'کد هدیه', 'ایمپورت', '✅', '💳', '➕', '🛒', '⚡', '🔔'];
     foreach ($rm['inline_keyboard'] as $ri => $row) {
         foreach ($row as $bi => $btn) {
             if (!is_array($btn) || !empty($btn['style'])) {
@@ -206,7 +238,7 @@ function stg(string $method, array $params = []): array
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $params,
-        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_TIMEOUT        => 20,
     ]);
     $raw = @curl_exec($ch);
     curl_close($ch);
@@ -241,6 +273,56 @@ function stg_edit_caption(int|string $chatId, int $msgId, string $caption, ?arra
     return stg('editMessageCaption', $p);
 }
 
+function stg_photo(int|string $chatId, string $fileId, string $caption, ?array $rm = null): array
+{
+    $p = ['chat_id' => $chatId, 'photo' => $fileId, 'caption' => $caption, 'parse_mode' => 'HTML'];
+    if ($rm !== null) {
+        $p['reply_markup'] = json_encode(s_style_buttons($rm), JSON_UNESCAPED_UNICODE);
+    }
+    return stg('sendPhoto', $p);
+}
+
+function stg_doc(int|string $chatId, string $fileId, string $caption, ?array $rm = null): array
+{
+    $p = ['chat_id' => $chatId, 'document' => $fileId, 'caption' => $caption, 'parse_mode' => 'HTML'];
+    if ($rm !== null) {
+        $p['reply_markup'] = json_encode(s_style_buttons($rm), JSON_UNESCAPED_UNICODE);
+    }
+    return stg('sendDocument', $p);
+}
+
+function s_report(string $title, string $details): void
+{
+    $ch = trim(s_get('report_channel', ''));
+    if ($ch === '' || $ch === '0') {
+        return;
+    }
+    $shop = sh(s_get('shop_name', 'فروشگاه'));
+    $txt = "📊 <b>گزارش {$shop} — {$title}</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . $details . "\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "🕒 <code>" . date('Y/m/d H:i:s') . "</code>";
+    @stg_send($ch, $txt);
+}
+
+function s_check_force_join(int $userId): bool
+{
+    $chan = trim(s_get('force_join_channel', ''));
+    if ($chan === '') {
+        return true;
+    }
+    $r = stg('getChatMember', ['chat_id' => $chan, 'user_id' => $userId]);
+    if (empty($r['ok']) || empty($r['result']['status'])) {
+        return true; // fail open if bot is not admin
+    }
+    $st = (string) $r['result']['status'];
+    if (in_array($st, ['creator', 'administrator', 'member'], true)) {
+        return true;
+    }
+    return $st === 'restricted' && !empty($r['result']['is_member']);
+}
+
 function s_gen_unique_amount(int $base): int
 {
     for ($i = 0; $i < 40; $i++) {
@@ -254,91 +336,186 @@ function s_gen_unique_amount(int $base): int
     return $base + random_int(1001, 2999);
 }
 
+function s_credit_referral(int $buyerId, int $paidAmount, string $orderCode): void
+{
+    $pct = (int) s_get('referral_commission_pct', '5');
+    if ($pct <= 0 || $paidAmount <= 0) {
+        return;
+    }
+    $st = sdb()->prepare('SELECT referred_by FROM users WHERE id = ? LIMIT 1');
+    $st->execute([$buyerId]);
+    $refId = (int) ($st->fetchColumn() ?: 0);
+    if ($refId <= 0 || $refId === $buyerId) {
+        return;
+    }
+    $comm = (int) floor(($paidAmount * $pct) / 100);
+    if ($comm < 500) {
+        return;
+    }
+    sdb()->prepare('UPDATE users SET balance = balance + ?, referral_earnings = referral_earnings + ? WHERE id = ?')
+        ->execute([$comm, $comm, $refId]);
+    @stg_send(
+        $refId,
+        "💰 <b>پورسانت زیرمجموعه‌گیری واریز شد!</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "🛍 خرید از زیرمجموعه شما (فاکتور <code>{$orderCode}</code>)\n"
+        . "💵 پورسانت ({$pct}%): <code>" . sfmt($comm) . "</code>\n"
+        . "✅ مبلغ به کیف پول شما اضافه شد.",
+        ['inline_keyboard' => [[['text' => '🤝 پنل زیرمجموعه‌گیری', 'callback_data' => 's_referral', 'style' => 'success']]]]
+    );
+    s_report('پورسانت زیرمجموعه', "👤 معرف: <code>{$refId}</code>\n🛒 خریدار: <code>{$buyerId}</code>\n💰 پورسانت: <code>" . sfmt($comm) . "</code>");
+}
+
+function s_format_stock_item(array $item): string
+{
+    $lines = [];
+    if (!empty($item['email'])) {
+        $lines[] = "📧 <b>ایمیل / یوزرنیم:</b> <code>" . sh((string) $item['email']) . "</code>";
+    }
+    if (!empty($item['password'])) {
+        $lines[] = "🔑 <b>رمز عبور:</b> <code>" . sh((string) $item['password']) . "</code>";
+    }
+    if (!empty($item['twofa'])) {
+        $lines[] = "🔐 <b>کد 2FA / بکاپ:</b> <code>" . sh((string) $item['twofa']) . "</code>";
+    }
+    if (!empty($item['extra_note'])) {
+        $lines[] = "📝 <b>توضیحات / لایسنس:</b> <code>" . sh((string) $item['extra_note']) . "</code>";
+    }
+    return implode("\n", $lines);
+}
+
 /**
- * Atomically claims 1 unsold stock item (Email / Password / 2FA / Extra) for a product,
- * creates an order, and delivers it cleanly with one-tap copy buttons!
+ * Delivers a purchased product (stock bulk/single, manual, custom_input, or file).
  */
-function s_deliver_product(int $userId, array $product, int $paidAmount, string $orderCode): array
+function s_deliver_product(int $userId, array $product, int $paidAmount, string $orderCode, int $qty = 1, ?string $customerInput = null): array
 {
     global $adminnumber;
-    $pdo = sdb();
+    $pdo    = sdb();
     $prodId = (int) $product['id'];
+    $qty    = max(1, $qty);
+    $dType  = (string) ($product['delivery_type'] ?? 'stock');
 
-    if ($product['delivery_type'] === 'manual') {
+    // 1. Manual or Custom Input Order
+    if ($dType === 'manual' || $dType === 'custom_input') {
         $pdo->prepare(
-            "INSERT INTO orders (order_code, user_id, product_id, product_title, amount_toman, status)
-             VALUES (?, ?, ?, ?, ?, 'pending_manual')"
-        )->execute([$orderCode, $userId, $prodId, $product['title'], $paidAmount]);
+            "INSERT INTO orders (order_code, user_id, product_id, product_title, quantity, customer_input, amount_toman, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_manual')"
+        )->execute([$orderCode, $userId, $prodId, $product['title'], $qty, $customerInput, $paidAmount]);
+        $orderId = (int) $pdo->lastInsertId();
+
+        s_credit_referral($userId, $paidAmount, $orderCode);
+
+        $inpBlock = ($customerInput !== null && $customerInput !== '')
+            ? "\n📝 اطلاعات ارسالی شما: <code>" . sh($customerInput) . "</code>"
+            : '';
 
         stg_send(
             $userId,
             "✅ <b>سفارش شما ثبت شد!</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
-            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b>\n"
+            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n"
             . "💰 مبلغ: <code>" . sfmt($paidAmount) . "</code>\n"
-            . "🧾 کد سفارش: <code>{$orderCode}</code>\n\n"
-            . "⏳ این محصول به‌صورت دستی توسط ادمین تحویل داده می‌شود؛ به‌زودی اطلاعات برایتان ارسال خواهد شد.",
-            ['inline_keyboard' => [[['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home']]]]
+            . "🧾 کد سفارش: <code>{$orderCode}</code>{$inpBlock}\n\n"
+            . "⏳ سفارش شما در حال انجام توسط مدیریت است و به محض تکمیل برایتان ارسال می‌شود.",
+            ['inline_keyboard' => [[['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders', 'style' => 'primary'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home', 'style' => 'primary']]]]
         );
 
-        stg_send(
-            (int) $adminnumber,
-            "🔔 <b>سفارش جدید (نیاز به تحویل دستی)</b>\n"
+        $admMsg = "🔔 <b>سفارش جدید (تحویل دستی / سفارشی)</b>\n"
+            . "━━━━━━━━━━━━━━━━━━━━\n"
             . "👤 مشتری: <code>{$userId}</code>\n"
-            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b>\n"
+            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n"
             . "💰 مبلغ: <code>" . sfmt($paidAmount) . "</code>\n"
             . "🧾 کد سفارش: <code>{$orderCode}</code>"
-        );
-        return ['ok' => true, 'manual' => true];
+            . (($customerInput !== null && $customerInput !== '') ? "\n\n📝 <b>مشخصات ارسالی مشتری:</b>\n<code>" . sh($customerInput) . "</code>" : '');
+
+        stg_send((int) $adminnumber, $admMsg, [
+            'inline_keyboard' => [
+                [['text' => '✉️ ارسال تحویل به مشتری', 'callback_data' => "sa_fulfill_{$orderId}", 'style' => 'success']],
+            ],
+        ]);
+        s_report('سفارش دستی/سفارشی جدید', "👤 مشتری: <code>{$userId}</code>\n🛍 <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n💰 <code>" . sfmt($paidAmount) . "</code>\n🧾 <code>{$orderCode}</code>");
+        return ['ok' => true, 'order_id' => $orderId, 'manual' => true];
     }
 
-    // Atomic stock claim
+    // 2. Direct File Delivery
+    if ($dType === 'file') {
+        $fileId = trim((string) ($product['file_id'] ?? ''));
+        $fCap   = trim((string) ($product['file_caption'] ?? $product['description'] ?? ''));
+        $payload = "📎 فایل محصول <b>" . sh((string) $product['title']) . "</b> ارسال شد.";
+
+        $pdo->prepare(
+            "INSERT INTO orders (order_code, user_id, product_id, product_title, quantity, amount_toman, delivered_payload, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'delivered')"
+        )->execute([$orderCode, $userId, $prodId, $product['title'], $qty, $paidAmount, $payload]);
+        $orderId = (int) $pdo->lastInsertId();
+
+        s_credit_referral($userId, $paidAmount, $orderCode);
+
+        $cap = "🎉 <b>خرید شما موفق بود!</b>\n🛍 <b>" . sh((string) $product['title']) . "</b>\n🧾 کد: <code>{$orderCode}</code>"
+            . ($fCap !== '' ? "\n\n" . sh($fCap) : '');
+        $rm = ['inline_keyboard' => [[['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders', 'style' => 'primary'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home', 'style' => 'primary']]]];
+
+        if ($fileId !== '') {
+            $r = stg_doc($userId, $fileId, $cap, $rm);
+            if (empty($r['ok'])) {
+                stg_send($userId, $cap, $rm);
+            }
+        } else {
+            stg_send($userId, $cap . "\n\n⚠️ فایل هنوز آپلود نشده است؛ به پشتیبانی پیام دهید.", $rm);
+        }
+        s_report('فروش فایل دیجیتالی', "👤 مشتری: <code>{$userId}</code>\n🛍 <b>" . sh((string) $product['title']) . "</b>\n💰 <code>" . sfmt($paidAmount) . "</code>");
+        return ['ok' => true, 'order_id' => $orderId];
+    }
+
+    // 3. Atomic Stock Delivery (supports single & bulk qty)
     $pdo->beginTransaction();
     try {
-        $st = $pdo->prepare("SELECT * FROM stock_items WHERE product_id = ? AND is_sold = 0 ORDER BY id ASC LIMIT 1 FOR UPDATE");
+        $st = $pdo->prepare("SELECT * FROM stock_items WHERE product_id = ? AND is_sold = 0 ORDER BY id ASC LIMIT {$qty} FOR UPDATE");
         $st->execute([$prodId]);
-        $item = $st->fetch();
+        $items = $st->fetchAll();
 
-        if (!$item) {
+        if (count($items) < $qty) {
             $pdo->rollBack();
-            // Refund to customer wallet if out of stock during payment
             $pdo->prepare('UPDATE users SET balance = balance + ? WHERE id = ?')->execute([$paidAmount, $userId]);
             stg_send(
                 $userId,
-                "⚠️ موجودی انبار محصول <b>" . sh((string) $product['title']) . "</b> به اتمام رسید.\n"
+                "⚠️ موجودی انبار محصول <b>" . sh((string) $product['title']) . "</b> برای تعداد <b>{$qty}</b> کافی نبود.\n"
                 . "💰 مبلغ <code>" . sfmt($paidAmount) . "</code> به کیف پول شما برگشت داده شد.",
-                ['inline_keyboard' => [[['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home']]]]
+                ['inline_keyboard' => [[['text' => '🔔 موجود شد خبرم کن', 'callback_data' => "s_alert_me_{$prodId}", 'style' => 'success'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home', 'style' => 'primary']]]]
             );
             return ['ok' => false, 'out_of_stock' => true];
         }
 
-        $payloadLines = [];
+        $blocks = [];
         $copyBtns = [];
-        if (!empty($item['email'])) {
-            $payloadLines[] = "📧 <b>ایمیل / نام کاربری:</b> <code>" . sh((string) $item['email']) . "</code>";
-            $copyBtns[] = ['text' => '📋 کپی ایمیل', 'copy_text' => ['text' => (string) $item['email']], 'style' => 'primary'];
+        foreach ($items as $idx => $item) {
+            $numPrefix = $qty > 1 ? "<b>#". ($idx + 1) . "</b>\n" : '';
+            $blocks[] = $numPrefix . s_format_stock_item($item);
+            if ($qty === 1) {
+                if (!empty($item['email'])) {
+                    $copyBtns[] = ['text' => '📋 کپی ایمیل', 'copy_text' => ['text' => (string) $item['email']], 'style' => 'primary'];
+                }
+                if (!empty($item['password'])) {
+                    $copyBtns[] = ['text' => '📋 کپی رمز عبور', 'copy_text' => ['text' => (string) $item['password']], 'style' => 'primary'];
+                }
+                if (!empty($item['twofa'])) {
+                    $copyBtns[] = ['text' => '📋 کپی کد 2FA', 'copy_text' => ['text' => (string) $item['twofa']], 'style' => 'success'];
+                }
+            }
         }
-        if (!empty($item['password'])) {
-            $payloadLines[] = "🔑 <b>رمز عبور:</b> <code>" . sh((string) $item['password']) . "</code>";
-            $copyBtns[] = ['text' => '📋 کپی رمز عبور', 'copy_text' => ['text' => (string) $item['password']], 'style' => 'primary'];
-        }
-        if (!empty($item['twofa'])) {
-            $payloadLines[] = "🔐 <b>کد 2FA / بکاپ:</b> <code>" . sh((string) $item['twofa']) . "</code>";
-            $copyBtns[] = ['text' => '📋 کپی کد 2FA', 'copy_text' => ['text' => (string) $item['twofa']], 'style' => 'success'];
-        }
-        if (!empty($item['extra_note'])) {
-            $payloadLines[] = "📝 <b>توضیحات / لایسنس:</b>\n<code>" . sh((string) $item['extra_note']) . "</code>";
-        }
-        $deliveredText = implode("\n", $payloadLines);
+        $deliveredText = implode("\n\n", $blocks);
+        $firstItemId = (int) $items[0]['id'];
 
         $pdo->prepare(
-            "INSERT INTO orders (order_code, user_id, product_id, product_title, amount_toman, stock_item_id, delivered_payload, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'delivered')"
-        )->execute([$orderCode, $userId, $prodId, $product['title'], $paidAmount, (int) $item['id'], $deliveredText]);
+            "INSERT INTO orders (order_code, user_id, product_id, product_title, quantity, amount_toman, stock_item_id, delivered_payload, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'delivered')"
+        )->execute([$orderCode, $userId, $prodId, $product['title'], $qty, $paidAmount, $firstItemId, $deliveredText]);
         $orderId = (int) $pdo->lastInsertId();
 
-        $pdo->prepare("UPDATE stock_items SET is_sold = 1, sold_to_user_id = ?, sold_order_id = ?, sold_at = NOW() WHERE id = ?")
-            ->execute([$userId, $orderId, (int) $item['id']]);
+        $markStmt = $pdo->prepare("UPDATE stock_items SET is_sold = 1, sold_to_user_id = ?, sold_order_id = ?, sold_at = NOW() WHERE id = ?");
+        foreach ($items as $item) {
+            $markStmt->execute([$userId, $orderId, (int) $item['id']]);
+        }
 
         $remStmt = $pdo->prepare('SELECT COUNT(*) FROM stock_items WHERE product_id = ? AND is_sold = 0');
         $remStmt->execute([$prodId]);
@@ -346,17 +523,20 @@ function s_deliver_product(int $userId, array $product, int $paidAmount, string 
 
         $pdo->commit();
 
+        s_credit_referral($userId, $paidAmount, $orderCode);
+
         $kbRows = [];
         foreach (array_chunk($copyBtns, 2) as $chunk) {
             $kbRows[] = $chunk;
         }
-        $kbRows[] = [['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home']];
+        $kbRows[] = [['text' => '🔄 گزارش خرابی / گارانتی تعویض', 'callback_data' => "s_claim_{$orderId}", 'style' => 'danger']];
+        $kbRows[] = [['text' => '📦 سفارش‌های من', 'callback_data' => 's_orders', 'style' => 'primary'], ['text' => '🏠 صفحه اصلی', 'callback_data' => 's_home', 'style' => 'primary']];
 
         stg_send(
             $userId,
             "🎉 <b>خرید شما با موفقیت انجام و تحویل داده شد!</b>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
-            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b>\n"
+            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n"
             . "🧾 کد سفارش: <code>{$orderCode}</code>\n"
             . "━━━━━━━━━━━━━━━━━━━━\n"
             . $deliveredText . "\n\n"
@@ -364,15 +544,21 @@ function s_deliver_product(int $userId, array $product, int $paidAmount, string 
             ['inline_keyboard' => $kbRows]
         );
 
+        $lowTh = (int) s_get('low_stock_threshold', '2');
+        $lowAlert = $remStock <= $lowTh
+            ? "\n\n⚠️ <b>هشدار انبار:</b> " . ($remStock === 0 ? 'موجودی این محصول به اتمام رسید!' : "تنها {$remStock} عدد در انبار باقی مانده است!")
+            : '';
+
         stg_send(
             (int) $adminnumber,
             "💰 <b>فروش جدید (تحویل آنی از انبار)</b>\n"
             . "👤 مشتری: <code>{$userId}</code>\n"
-            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b>\n"
+            . "🛍 محصول: <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n"
             . "💵 مبلغ: <code>" . sfmt($paidAmount) . "</code>\n"
-            . "📦 موجودی باقی‌مانده انبار: <b>{$remStock}</b>"
-            . ($remStock === 0 ? "\n\n⚠️ <b>هشدار: موجودی این محصول به اتمام رسید!</b>" : '')
+            . "📦 موجودی باقی‌مانده: <b>{$remStock}</b>{$lowAlert}",
+            $remStock <= $lowTh ? ['inline_keyboard' => [[['text' => '➕ شارژ سریع انبار', 'callback_data' => "sa_stock_add_{$prodId}", 'style' => 'success']]]] : null
         );
+        s_report('فروش موفق انبار', "👤 مشتری: <code>{$userId}</code>\n🛍 <b>" . sh((string) $product['title']) . "</b> (×{$qty})\n💰 <code>" . sfmt($paidAmount) . "</code>\n📦 باقی‌مانده: <b>{$remStock}</b>");
 
         return ['ok' => true, 'order_id' => $orderId];
     } catch (Throwable $e) {
@@ -384,10 +570,87 @@ function s_deliver_product(int $userId, array $product, int $paidAmount, string 
     }
 }
 
+function s_notify_stock_waiters(int $prodId): int
+{
+    $st = sdb()->prepare('SELECT user_id FROM stock_alerts WHERE product_id = ?');
+    $st->execute([$prodId]);
+    $uids = $st->fetchAll(PDO::FETCH_COLUMN);
+    if (!$uids) {
+        return 0;
+    }
+    $ps = sdb()->prepare('SELECT title FROM products WHERE id = ? LIMIT 1');
+    $ps->execute([$prodId]);
+    $title = (string) ($ps->fetchColumn() ?: 'محصول');
+    $sent = 0;
+    foreach ($uids as $uid) {
+        $r = stg_send(
+            (int) $uid,
+            "🔔 <b>مژده! محصول مورد نظر شما دوباره موجود شد!</b>\n\n🛍 <b>" . sh($title) . "</b>\n👇 همین الان می‌توانید آن را سفارش دهید:",
+            ['inline_keyboard' => [[['text' => '🛒 مشاهده و خرید محصول', 'callback_data' => "s_prod_{$prodId}", 'style' => 'success']]]]
+        );
+        if (!empty($r['ok'])) {
+            $sent++;
+        }
+    }
+    sdb()->prepare('DELETE FROM stock_alerts WHERE product_id = ?')->execute([$prodId]);
+    return $sent;
+}
+
+function s_create_and_send_backup(int|string $targetChatId, string $captionPrefix = '🗄 بکاپ دیتابیس فروشگاه'): bool
+{
+    global $APIKEY;
+    $pdo = sdb();
+    $tmpSql = sys_get_temp_dir() . '/kashishop_bk_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.sql.gz';
+    $gz = @gzopen($tmpSql, 'w9');
+    if (!$gz) {
+        return false;
+    }
+    gzwrite($gz, "-- KashiShop SQL Backup\n-- Date: " . date('Y-m-d H:i:s') . "\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n\n");
+
+    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($tables as $t) {
+        $tEsc = str_replace('`', '``', (string) $t);
+        $cr = $pdo->query("SHOW CREATE TABLE `{$tEsc}`")->fetch(PDO::FETCH_NUM);
+        if ($cr && !empty($cr[1])) {
+            gzwrite($gz, "DROP TABLE IF EXISTS `{$tEsc}`;\n" . $cr[1] . ";\n\n");
+        }
+        $rows = $pdo->query("SELECT * FROM `{$tEsc}`")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $cols = '`' . implode('`,`', array_map(static fn($c) => str_replace('`', '``', (string) $c), array_keys($row))) . '`';
+            $vals = implode(',', array_map(static fn($v) => $v === null ? 'NULL' : $pdo->quote((string) $v), array_values($row)));
+            gzwrite($gz, "INSERT INTO `{$tEsc}` ({$cols}) VALUES ({$vals});\n");
+        }
+        gzwrite($gz, "\n");
+    }
+    gzwrite($gz, "SET FOREIGN_KEY_CHECKS=1;\n");
+    gzclose($gz);
+
+    $shopName = s_get('shop_name', 'فروشگاه');
+    $caption = "{$captionPrefix}\n🛍 <b>" . sh($shopName) . "</b>\n🕒 <code>" . date('Y/m/d H:i:s') . "</code>";
+
+    $ch = curl_init("https://api.telegram.org/bot{$APIKEY}/sendDocument");
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_TIMEOUT        => 40,
+        CURLOPT_POSTFIELDS     => [
+            'chat_id'    => $targetChatId,
+            'document'   => new CURLFile($tmpSql, 'application/gzip', basename($tmpSql)),
+            'caption'    => $caption,
+            'parse_mode' => 'HTML',
+        ],
+    ]);
+    $raw = @curl_exec($ch);
+    curl_close($ch);
+    @unlink($tmpSql);
+    $dec = json_decode((string) $raw, true);
+    return !empty($dec['ok']);
+}
+
 function s_parse_bank_sms(string $rawSms): array
 {
     $text = s_norm_digits($rawSms);
-    $depKw = ['واریز', 'انتقال به', 'دریافت', 'بستانکار', 'شبا', 'پایا', 'ساتنا', 'افزایش موجودی', 'واریز شد', 'واریزی'];
+    $depKw = ['واریز', 'انتقال به', 'دریافت', 'بستانکار', 'شبا', 'پایا', 'ساتنا', 'افزایش موجودی', 'واریز شد', 'واریزی', 'نشست', 'به حساب شما', 'پل'];
     $debKw = ['برداشت', 'خرید', 'کسر', 'بدهکار', 'انتقال از', 'پرداخت قبض', 'کارمزد'];
 
     $hasDep = false;
@@ -404,7 +667,7 @@ function s_parse_bank_sms(string $rawSms): array
         return ['is_deposit' => false, 'amounts' => [], 'reason' => 'کلمه واریز یافت نشد'];
     }
     foreach ($debKw as $dk) {
-        if (mb_stripos($text, $dk) !== false && mb_stripos($text, 'واریز') === false && mb_stripos($text, 'انتقال به') === false) {
+        if (mb_stripos($text, $dk) !== false && mb_stripos($text, 'واریز') === false && mb_stripos($text, 'نشست') === false && mb_stripos($text, 'انتقال به') === false) {
             return ['is_deposit' => false, 'amounts' => [], 'reason' => 'پیامک برداشت شناسایی شد'];
         }
     }
