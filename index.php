@@ -269,15 +269,20 @@ function render_admin_bot_control(array $bot, ?string $notice = null): array
     $oBal    = (int) ($owner['balance'] ?? 0);
     $isBan   = (int) ($owner['is_banned'] ?? 0) === 1;
     $bId     = (int) $bot['id'];
-    $bPrice  = get_bot_monthly_price($bId);
+    $bPrice  = get_bot_monthly_price($bId, (string) ($bot['bot_type'] ?? 'vpn'));
     $dLeft   = days_left((string) $bot['expires_at']);
     $stLabel = $bot['status'] === 'active' ? '🟢 فعال' : ($bot['status'] === 'expired' ? '🔴 منقضی' : '🟡 متوقف');
+    $isShop  = (($bot['bot_type'] ?? 'vpn') === 'shop');
+    $tpLabel = $isShop ? '🛒 فروشگاهی (Shop)' : '🛡 فروش VPN (KashiBot)';
+    $trUsed  = (int) ($owner['trial_used'] ?? 0) === 1;
 
     $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
     $txt = $prefix
         . "🎛 <b>مدیریت ربات مشتری: @{$bot['bot_username']}</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
         . "👤 مالک: {$uTag} (<code>{$bot['owner_id']}</code>)" . ($isBan ? ' 🚫 [بن‌شده]' : '') . "\n"
+        . "📦 نوع ربات: <b>{$tpLabel}</b>\n"
+        . "🧪 تست ۲۴ ساعته مالک: " . ($trUsed ? '🔴 استفاده‌شده' : '🟢 آزاد') . "\n"
         . "💳 کیف پول مالک: <code>" . fmt_toman($oBal) . "</code>\n"
         . "📌 وضعیت ربات: <b>{$stLabel}</b>\n"
         . "⏳ اعتبار اشتراک: <b>{$dLeft} روز</b> (تا <code>{$bot['expires_at']}</code>)\n"
@@ -289,11 +294,19 @@ function render_admin_bot_control(array $bot, ?string $notice = null): array
         ? ['text' => '⏸ توقف ربات', 'callback_data' => "adm_bot_toggle_{$bId}", 'style' => 'danger']
         : ['text' => '▶️ فعال‌سازی ربات', 'callback_data' => "adm_bot_toggle_{$bId}", 'style' => 'success'];
 
+    $switchRow = [
+        ['text' => $isShop ? '🔀 تبدیل به ربات فروش VPN 🛡' : '🔀 تبدیل به ربات فروشگاهی 🛒', 'callback_data' => "adm_bot_switch_ask_{$bId}", 'style' => 'primary'],
+    ];
+    if ($trUsed) {
+        $switchRow[] = ['text' => '🔄 صفر کردن تست مالک', 'callback_data' => "adm_bot_trial_reset_{$bId}", 'style' => 'success'];
+    }
+
     $kb = [
         'inline_keyboard' => [
             [
                 ['text' => '💰 تغییر هزینه ماهانه این ربات', 'callback_data' => "adm_bot_price_{$bId}", 'style' => 'primary'],
             ],
+            $switchRow,
             [
                 ['text' => '➕ ۳۰ روز اشتراک', 'callback_data' => "adm_bot_days_{$bId}_30", 'style' => 'success'],
                 ['text' => '➖ ۷ روز اشتراک', 'callback_data' => "adm_bot_days_{$bId}_-7", 'style' => 'danger'],
@@ -449,6 +462,7 @@ function render_admin_user_control(int $targetUserId, ?string $notice = null): a
     $fName    = trim((string) ($u['first_name'] ?? '')) !== '' ? h((string) $u['first_name']) : 'نامشخص';
     $balance  = (int) ($u['balance'] ?? 0);
     $joinedAt = (string) ($u['created_at'] ?? '—');
+    $trUsed   = (int) ($u['trial_used'] ?? 0) === 1;
 
     $bStmt = db()->prepare("SELECT * FROM child_bots WHERE owner_id = ? AND status != 'deleted' ORDER BY id DESC");
     $bStmt->execute([$targetUserId]);
@@ -466,6 +480,7 @@ function render_admin_user_control(int $targetUserId, ?string $notice = null): a
         . "🔗 یوزرنیم: {$uName}\n"
         . "🆔 شناسه عددی: <code>{$targetUserId}</code>\n"
         . "📌 وضعیت: " . ($isBan ? '🚫 <b>بن‌شده</b>' : '🟢 <b>فعال</b>') . "\n"
+        . "🧪 تست رایگان ۲۴ ساعته: " . ($trUsed ? '🔴 <b>استفاده‌شده</b>' : '🟢 <b>آزاد (استفاده‌نشده)</b>') . "\n"
         . "💳 موجودی کیف پول: <code>" . fmt_toman($balance) . "</code>\n"
         . "💵 کل واریزی‌ها: <code>" . fmt_toman($totalPaid) . "</code>\n"
         . "🤖 تعداد ربات‌های ساخته شده: <b>" . count($bots) . "</b>\n"
@@ -481,6 +496,12 @@ function render_admin_user_control(int $targetUserId, ?string $notice = null): a
             'style'         => $b['status'] === 'active' ? 'success' : 'primary',
         ]];
     }
+
+    $rows[] = [
+        $trUsed
+            ? ['text' => '🔄 صفر کردن (ریست) تست ۲۴ ساعته', 'callback_data' => "adm_user_trial_reset_{$targetUserId}", 'style' => 'success']
+            : ['text' => '🔒 بستن تست رایگان کاربر', 'callback_data' => "adm_user_trial_lock_{$targetUserId}", 'style' => 'primary'],
+    ];
 
     $rows[] = [
         ['text' => '💵 تغییر کیف پول', 'callback_data' => "adm_user_wallet_{$targetUserId}", 'style' => 'success'],
@@ -879,9 +900,11 @@ function render_bot_detail(array $bot): array
     $autoBk    = (int) $bot['auto_backup_enabled'] === 1 ? "✅ هر {$bot['auto_backup_hours']} ساعت" : '❌ خاموش';
     $lastBk    = $bot['last_backup_at'] ? date('Y-m-d H:i', strtotime((string) $bot['last_backup_at'])) : 'هنوز گرفته نشده';
     $monthly   = get_bot_monthly_price((int) $bot['id'], (string) ($bot['bot_type'] ?? 'vpn'));
+    $tpLabel   = (($bot['bot_type'] ?? 'vpn') === 'shop') ? '🛒 فروشگاهی' : '🛡 فروش VPN';
 
     $text = "🤖 <b>مدیریت ربات @{$bot['bot_username']}</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "📦 نوع ربات: <b>{$tpLabel}</b>\n"
         . "📌 وضعیت: <b>{$stLabel}</b>\n"
         . "⏳ اعتبار اشتراک: <b>{$daysLeft} روز</b> (تا <code>{$bot['expires_at']}</code>)\n"
         . "🔁 تمدید خودکار از کیف پول: <b>{$autoRenew}</b>\n"
@@ -2992,6 +3015,87 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        if (preg_match('/^adm_bot_trial_reset_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $oId = (int) $bot['owner_id'];
+                db()->prepare('UPDATE users SET trial_used = 0 WHERE id = ?')->execute([$oId]);
+                if ($oId > 0 && $oId !== SUPER_ADMIN_ID) {
+                    @tg_send($oId, "🎁 امکان دریافت <b>تست رایگان ۲۴ ساعته ربات</b> برای حساب شما توسط مدیریت مجدداً فعال شد!");
+                }
+                $v = render_admin_bot_control($bot, '✅ تست رایگان ۲۴ ساعته مالک ربات صفر (فعال) شد.');
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
+        // Convert Child Bot Type (VPN <-> Shop) with 2-Step Confirmation
+        if (preg_match('/^adm_bot_switch_ask_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if ($bot) {
+                $isShop = (($bot['bot_type'] ?? 'vpn') === 'shop');
+                $fromLabel = $isShop ? '🛒 فروشگاهی (Shop)' : '🛡 فروش VPN (KashiBot)';
+                $toLabel   = $isShop ? '🛡 فروش VPN (KashiBot)' : '🛒 فروشگاهی (Shop)';
+                $txt = "🔀 <b>تایید تغییر نوع ربات @{$bot['bot_username']}</b>\n"
+                    . "━━━━━━━━━━━━━━━━━━━━\n"
+                    . "📌 نوع فعلی: <b>{$fromLabel}</b>\n"
+                    . "🎯 نوع جدید: <b>{$toLabel}</b>\n\n"
+                    . "✅ <b>حفظ می‌شود:</b> توکن، آیدی ربات، مالک، اعتبار اشتراک و سقف تایید خودکار پیامک.\n"
+                    . "⚠️ <b>بازسازی می‌شود:</b> فایل‌ها و جداول داخلی دیتابیس با هسته جدید جایگزین می‌شوند.\n\n"
+                    . "💡 <i>در صورت نیاز، ابتدا دکمه «بکاپ فوری» را بزنید.</i>";
+                $kb = [
+                    'inline_keyboard' => [
+                        [['text' => '🗄 ابتدا بکاپ فوری بگیر', 'callback_data' => "adm_bot_backup_{$bId}", 'style' => 'primary']],
+                        [['text' => '🔀 بله، تبدیل نوع ربات انجام شود', 'callback_data' => "adm_bot_switch_confirm_{$bId}", 'style' => 'danger']],
+                        [['text' => '↩️ انصراف و بازگشت', 'callback_data' => "adm_bot_manage_{$bId}", 'style' => 'success']],
+                    ],
+                ];
+                tg_edit($chatId, $msgId, $txt, $kb);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_bot_switch_confirm_(\d+)$/', $cbData, $m)) {
+            $bId = (int) $m[1];
+            tg_edit($chatId, $msgId, "⏳ <b>در حال تبدیل هسته و بازسازی جداول ربات...</b>\nلطفاً چند ثانیه صبر کنید.");
+            $res = convert_child_bot_type($bId);
+            $bStmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $bStmt->execute([$bId]);
+            $bot = $bStmt->fetch();
+            if (!empty($res['ok']) && $bot) {
+                $newLabel = $res['new_type'] === 'shop' ? '🛒 فروشگاهی (Shop)' : '🛡 فروش VPN (KashiBot)';
+                $oId = (int) $bot['owner_id'];
+                if ($oId > 0 && $oId !== SUPER_ADMIN_ID) {
+                    $wpNote = '';
+                    if (!empty($res['webpanel_url'])) {
+                        $wpNote = "\n\n🌐 <b>پنل وب مدیریت اختصاصی شما:</b>\n<code>{$res['webpanel_url']}</code>\n👤 یوزرنیم: <code>{$res['webpanel_user']}</code> | 🔑 رمز: <code>{$res['webpanel_pass']}</code>";
+                    }
+                    @tg_send($oId, "🔀 نوع ربات <b>@{$bot['bot_username']}</b> توسط مدیریت به <b>{$newLabel}</b> تبدیل و راه‌اندازی شد.{$wpNote}");
+                }
+                $notice = "✅ نوع ربات با موفقیت به <b>{$newLabel}</b> تبدیل شد!";
+                if (!empty($res['webpanel_url'])) {
+                    $notice .= "\n🌐 پنل وب: <code>{$res['webpanel_url']}</code>\n👤 <code>{$res['webpanel_user']}</code> | 🔑 <code>{$res['webpanel_pass']}</code>";
+                }
+                $v = render_admin_bot_control($bot, $notice);
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            } else {
+                $errMsg = '❌ خطا در تبدیل ربات: ' . h((string) ($res['error'] ?? 'نامشخص'));
+                if ($bot) {
+                    $v = render_admin_bot_control($bot, $errMsg);
+                    tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+                } else {
+                    tg_edit($chatId, $msgId, $errMsg);
+                }
+            }
+            exit('OK');
+        }
+
         // Full Child Bot Deletion (2-Step Confirmation)
         if (preg_match('/^adm_bot_del_ask_(\d+)$/', $cbData, $m)) {
             $bId = (int) $m[1];
@@ -3084,6 +3188,25 @@ if ($callbackQuery) {
                     tg_edit($chatId, $msgId, $v['text'], $v['kb']);
                 }
             }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_trial_reset_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            db()->prepare('UPDATE users SET trial_used = 0 WHERE id = ?')->execute([$tId]);
+            if ($tId !== SUPER_ADMIN_ID) {
+                @tg_send($tId, "🎁 امکان دریافت <b>تست رایگان ۲۴ ساعته ربات</b> برای حساب شما توسط مدیریت مجدداً فعال شد!");
+            }
+            $v = render_admin_user_control($tId, '✅ تست رایگان ۲۴ ساعته کاربر با موفقیت صفر (فعال) شد.');
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_user_trial_lock_(\d+)$/', $cbData, $m)) {
+            $tId = (int) $m[1];
+            db()->prepare('UPDATE users SET trial_used = 1 WHERE id = ?')->execute([$tId]);
+            $v = render_admin_user_control($tId, '🔒 تست رایگان کاربر به وضعیت مصرف‌شده تغییر یافت.');
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
             exit('OK');
         }
 

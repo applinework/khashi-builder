@@ -574,3 +574,144 @@ function sync_template_to_child_bot(array $bot): array
     }
     return ['ok' => true];
 }
+
+function convert_child_bot_type(int $botId): array
+{
+    $stmt = db()->prepare("SELECT * FROM child_bots WHERE id = ? AND status != 'deleted' LIMIT 1");
+    $stmt->execute([$botId]);
+    $bot = $stmt->fetch();
+    if (!$bot) {
+        return ['ok' => false, 'error' => 'ربات مورد نظر یافت نشد.'];
+    }
+
+    $oldType = (($bot['bot_type'] ?? 'vpn') === 'shop') ? 'shop' : 'vpn';
+    $newType = ($oldType === 'vpn') ? 'shop' : 'vpn';
+    $tplDir  = ($newType === 'shop') ? (BUILDER_ROOT . '/template_shop') : TEMPLATE_DIR;
+    if (!is_dir($tplDir) || !is_file($tplDir . '/index.php')) {
+        return ['ok' => false, 'error' => 'قالب نوع مقصد روی سرور یافت نشد.'];
+    }
+
+    $slug = (string) ($bot['slug'] ?? '');
+    $botsBaseReal = realpath(BOTS_DIR);
+    if (!preg_match('/^bot_\d+$/', $slug) || $botsBaseReal === false) {
+        return ['ok' => false, 'error' => 'مسیر پوشه ربات نامعتبر است.'];
+    }
+
+    $dbName = (string) ($bot['db_name'] ?? '');
+    $dbUser = (string) ($bot['db_user'] ?? '');
+    $dbPass = (string) ($bot['db_pass'] ?? '');
+    if (!preg_match('/^kb_[a-zA-Z0-9_]+$/', $dbName) || $dbName === DB_NAME) {
+        return ['ok' => false, 'error' => 'نام دیتابیس ربات نامعتبر است.'];
+    }
+
+    try {
+        $childPdo = new PDO("mysql:host=" . DB_HOST . ";dbname={$dbName};charset=utf8mb4", $dbUser, $dbPass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        ]);
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'خطا در اتصال به دیتابیس ربات: ' . $e->getMessage()];
+    }
+
+    // 1. Drop all existing tables/views inside the child DB
+    try {
+        $childPdo->exec('SET FOREIGN_KEY_CHECKS = 0');
+        $tblStmt = $childPdo->query('SHOW FULL TABLES');
+        $tables = $tblStmt ? $tblStmt->fetchAll(PDO::FETCH_NUM) : [];
+        foreach ($tables as $tRow) {
+            $tName = (string) ($tRow[0] ?? '');
+            $tType = strtoupper((string) ($tRow[1] ?? 'BASE TABLE'));
+            if ($tName === '') {
+                continue;
+            }
+            $escaped = str_replace('`', '``', $tName);
+            if ($tType === 'VIEW') {
+                $childPdo->exec("DROP VIEW IF EXISTS `{$escaped}`");
+            } else {
+                $childPdo->exec("DROP TABLE IF EXISTS `{$escaped}`");
+            }
+        }
+        $childPdo->exec('SET FOREIGN_KEY_CHECKS = 1');
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'خطا در پاکسازی جداول قبلی: ' . $e->getMessage()];
+    }
+
+    // 2. Replace child bot directory with the target template
+    $botDir = BOTS_DIR . '/' . $slug;
+    if (is_dir($botDir)) {
+        $botDirReal = realpath($botDir);
+        if ($botDirReal !== false && str_starts_with($botDirReal, $botsBaseReal . DIRECTORY_SEPARATOR)) {
+            rrmdir_safe($botDirReal);
+        }
+    }
+    rcopy_template($tplDir, $botDir);
+    if (!is_dir($botDir . '/storage/cache')) {
+        @mkdir($botDir . '/storage/cache', 0775, true);
+    }
+
+    // 3. Update master record & write new config files
+    db()->prepare('UPDATE child_bots SET bot_type = ? WHERE id = ?')->execute([$newType, $botId]);
+    $bot['bot_type'] = $newType;
+    $bot['db_host']  = DB_HOST;
+    write_child_config_files($bot);
+
+    // 4. Rebuild new database schema & webhook
+    $cmd = sprintf('cd %s && %s table.php 2>&1', escapeshellarg($botDir), escapeshellcmd(PHP_CLI_BIN));
+    exec($cmd, $tableOut, $tableCode);
+
+    if (($bot['status'] ?? 'active') !== 'active' && !empty($bot['bot_token'])) {
+        tg_call_with_token((string) $bot['bot_token'], 'deleteWebhook');
+    }
+
+    // 5. Seed initial settings & credentials for the new bot engine
+    $smsSecret = (string) ($bot['sms_secret'] ?? '');
+    if ($smsSecret === '') {
+        $smsSecret = bin2hex(random_bytes(16));
+        db()->prepare('UPDATE child_bots SET sms_secret = ? WHERE id = ?')->execute([$smsSecret, $botId]);
+    }
+    $botName = (string) ($bot['bot_name'] ?? $bot['bot_username'] ?? 'ربات شما');
+    $ownerId = (string) ($bot['owner_id'] ?? '');
+    $wpUrl   = '';
+    $wpUser  = '';
+    $wpPass  = '';
+
+    try {
+        if ($newType === 'shop') {
+            $cfgStmt = $childPdo->prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)");
+            $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
+            $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+            $cfgStmt->execute(['shop_name', $botName]);
+        } else {
+            $wpSecret = bin2hex(random_bytes(12));
+            $cfgStmt = $childPdo->prepare("INSERT INTO config (scope, name, value) VALUES ('setting', ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)");
+            $cfgStmt->execute(['sms_webhook_secret', $smsSecret]);
+            $cfgStmt->execute(['sms_autoverify_enabled', '1']);
+            $cfgStmt->execute(['miniapp_title', $botName]);
+            $cfgStmt->execute(['webpanel_secret_key', $wpSecret]);
+
+            $wpUser = 'admin';
+            $wpPass = substr(str_replace(['+', '/', '='], '', base64_encode(random_bytes(10))), 0, 10);
+            $wpHash = password_hash($wpPass, PASSWORD_BCRYPT);
+            $admChk = $childPdo->prepare('SELECT id_admin FROM admin WHERE id_admin = ? LIMIT 1');
+            $admChk->execute([$ownerId]);
+            if ($admChk->fetchColumn()) {
+                $childPdo->prepare('UPDATE admin SET username = ?, password = ?, rule = ? WHERE id_admin = ?')
+                    ->execute([$wpUser, $wpHash, 'administrator', $ownerId]);
+            } else {
+                $childPdo->prepare('INSERT INTO admin (id_admin, username, password, rule) VALUES (?,?,?,?)')
+                    ->execute([$ownerId, $wpUser, $wpHash, 'administrator']);
+            }
+            $wpUrl = "https://" . BUILDER_DOMAIN . "/bots/{$slug}/webpanel/p/{$wpSecret}/";
+        }
+    } catch (Throwable $e) {
+        error_log('convert_child_bot_type seed error: ' . $e->getMessage());
+    }
+
+    return [
+        'ok'            => true,
+        'old_type'      => $oldType,
+        'new_type'      => $newType,
+        'webpanel_url'  => $wpUrl,
+        'webpanel_user' => $wpUser,
+        'webpanel_pass' => $wpPass,
+    ];
+}
