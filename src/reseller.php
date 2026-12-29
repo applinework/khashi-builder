@@ -562,6 +562,30 @@ function reseller_sync_inbounds(array $panel): array
     return reseller_api_request('POST', "/panel/api/admins/users/syncInbounds/{$remoteId}");
 }
 
+function reseller_delete_panel(array $panel): array
+{
+    $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
+    $delOk    = false;
+    if ($remoteId > 0) {
+        reseller_api_request('POST', "/panel/api/admins/users/disableActive/{$remoteId}");
+        $r = reseller_api_request('POST', "/panel/api/admins/del/{$remoteId}");
+        if (!empty($r['ok'])) {
+            $delOk = true;
+        } elseif (in_array((int) ($r['status'] ?? 0), [404, 405], true)) {
+            $r2 = reseller_api_request('DELETE', "/panel/api/admins/{$remoteId}");
+            if (!empty($r2['ok'])) {
+                $delOk = true;
+            } else {
+                reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+            }
+        } else {
+            reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+        }
+    }
+    db()->prepare("UPDATE reseller_panels SET status = 'deleted' WHERE id = ?")->execute([(int) $panel['id']]);
+    return ['ok' => true, 'remote_deleted' => $delOk];
+}
+
 function reseller_format_bytes(int|float $bytes): string
 {
     if ($bytes <= 0) {

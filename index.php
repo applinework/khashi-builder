@@ -768,7 +768,7 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
         ];
         $rows[] = [
             ['text' => '⚡ همگام‌سازی اینباندها', 'callback_data' => "adm_rp_sync_{$pId}", 'style' => 'primary'],
-            ['text' => '🗑 حذف پنل', 'callback_data' => "adm_rp_del_{$pId}", 'style' => 'danger'],
+            ['text' => '🗑 حذف پنل', 'callback_data' => "adm_rp_del_ask_{$pId}", 'style' => 'danger'],
         ];
         $rows[] = [
             ['text' => '🔙 پنل‌های فروخته‌شده', 'callback_data' => 'adm_rp_sold', 'style' => 'primary'],
@@ -782,6 +782,9 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
         $rows[] = [
             ['text' => '⚡ همگام‌سازی اینباندها', 'callback_data' => "reseller_sync_{$pId}", 'style' => 'primary'],
             ['text' => '🔄 بروزرسانی آمار مصرف', 'callback_data' => "reseller_my_{$pId}", 'style' => 'primary'],
+        ];
+        $rows[] = [
+            ['text' => '🗑 حذف پنل', 'callback_data' => "reseller_del_ask_{$pId}", 'style' => 'danger'],
         ];
         $rows[] = [
             ['text' => '🔙 پنل‌های من', 'callback_data' => 'reseller_hub', 'style' => 'primary'],
@@ -948,6 +951,7 @@ function render_admin_reseller_sold(?string $notice = null): array
             $p['status'] === 'active'
                 ? ['text' => '⏸ قطع', 'callback_data' => 'adm_rp_qtoggle_' . $p['id'], 'style' => 'danger']
                 : ['text' => '▶️ وصل', 'callback_data' => 'adm_rp_qtoggle_' . $p['id'], 'style' => 'success'],
+            ['text' => '🗑 حذف', 'callback_data' => 'adm_rp_del_ask_' . $p['id'], 'style' => 'danger'],
         ];
     }
 
@@ -2552,6 +2556,37 @@ if ($callbackQuery) {
         exit('OK');
     }
 
+    if (preg_match('/^reseller_del_ask_(\d+)$/', $cbData, $m)) {
+        $pId = (int) $m[1];
+        $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND owner_id = ? AND status != 'deleted' LIMIT 1");
+        $pStmt->execute([$pId, $fromId]);
+        $panel = $pStmt->fetch();
+        if ($panel) {
+            $txt = "⚠️ <b>تایید حذف پنل نمایندگی</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+                . "👤 نام کاربری: <code>" . h((string) $panel['username']) . "</code>\n\n"
+                . "❗️ آیا مطمئن هستید که می‌خواهید این پنل و کاربران فعال آن را حذف کنید؟\nاین عملیات قابل بازگشت نیست.";
+            $kb = ['inline_keyboard' => [
+                [['text' => '✅ بله، پنل من را حذف کن', 'callback_data' => "reseller_del_confirm_{$pId}", 'style' => 'danger']],
+                [['text' => '❌ انصراف', 'callback_data' => "reseller_my_{$pId}", 'style' => 'primary']],
+            ]];
+            tg_edit($chatId, $msgId, $txt, $kb);
+        }
+        exit('OK');
+    }
+
+    if (preg_match('/^reseller_del_confirm_(\d+)$/', $cbData, $m)) {
+        $pId = (int) $m[1];
+        $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND owner_id = ? AND status != 'deleted' LIMIT 1");
+        $pStmt->execute([$pId, $fromId]);
+        $panel = $pStmt->fetch();
+        if ($panel) {
+            reseller_delete_panel($panel);
+            $v = render_reseller_hub(user_ensure($fromId), "🗑 پنل <code>" . h((string) $panel['username']) . "</code> با موفقیت حذف شد.");
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+        }
+        exit('OK');
+    }
+
     if (preg_match('/^reseller_sync_(\d+)$/', $cbData, $m)) {
         $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND owner_id = ? AND status != 'deleted' LIMIT 1");
         $pStmt->execute([(int) $m[1], $fromId]);
@@ -3007,14 +3042,34 @@ if ($callbackQuery) {
             exit('OK');
         }
 
-        if (preg_match('/^adm_rp_del_(\d+)$/', $cbData, $m)) {
+        if (preg_match('/^adm_rp_del_ask_(\d+)$/', $cbData, $m)) {
             $pId = (int) $m[1];
             $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND status != 'deleted' LIMIT 1");
             $pStmt->execute([$pId]);
             $panel = $pStmt->fetch();
             if ($panel) {
-                reseller_disable_panel($panel, 'deleted');
-                $v = render_admin_reseller_sold("🗑 پنل <code>{$panel['username']}</code> غیرفعال و از لیست حذف شد.");
+                $txt = "⚠️ <b>تایید حذف کامل پنل نمایندگی</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+                    . "👤 نام کاربری پنل: <code>" . h((string) $panel['username']) . "</code>\n"
+                    . "🆔 مالک: <code>{$panel['owner_id']}</code>\n\n"
+                    . "❗️ با تایید، این پنل و کاربران فعالش در سرور غیرفعال/حذف شده و از لیست حذف می‌شود.\nاین عملیات قابل بازگشت نیست.";
+                $kb = ['inline_keyboard' => [
+                    [['text' => '✅ بله، پنل را کامل حذف کن', 'callback_data' => "adm_rp_del_confirm_{$pId}", 'style' => 'danger']],
+                    [['text' => '❌ انصراف', 'callback_data' => "adm_rp_panel_{$pId}", 'style' => 'primary']],
+                ]];
+                tg_edit($chatId, $msgId, $txt, $kb);
+            }
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_rp_del(?:_confirm)?_(\d+)$/', $cbData, $m)) {
+            $pId = (int) $m[1];
+            $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $pStmt->execute([$pId]);
+            $panel = $pStmt->fetch();
+            if ($panel) {
+                reseller_delete_panel($panel);
+                @tg_send((int) $panel['owner_id'], "🗑 پنل نمایندگی شما (<code>" . h((string) $panel['username']) . "</code>) توسط مدیریت حذف شد.");
+                $v = render_admin_reseller_sold("🗑 پنل <code>" . h((string) $panel['username']) . "</code> با موفقیت از سرور و لیست حذف شد.");
                 tg_edit($chatId, $msgId, $v['text'], $v['kb']);
             }
             exit('OK');
