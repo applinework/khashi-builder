@@ -4523,7 +4523,7 @@ if ($isAdmin) {
         $field = (string) ($stepData['field'] ?? '');
         user_set_step($fromId, 'none');
         $raw = trim($text);
-        $num = (int) preg_replace('/[^0-9]/', '', fa_to_en($raw));
+        $num = (int) preg_replace('/[^0-9]/', '', normalize_digits($raw));
         if ($pid > 0) {
             if ($field === 'title' && $raw !== '') {
                 db()->prepare('UPDATE reseller_plans SET title = ? WHERE id = ?')->execute([$raw, $pid]);
