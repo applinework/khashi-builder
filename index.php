@@ -829,7 +829,7 @@ function render_admin_reseller_plans(?string $notice = null): array
             $st = (int) $pl['is_active'] === 1 ? '🟢' : '🔴';
             $txt .= "{$st} <b>" . h((string) $pl['title']) . "</b> — " . ((int) ($pl['traffic_gb'] ?? 0) > 0 ? $pl['traffic_gb'] . ' گیگ' : 'نامحدود') . " | Role <code>{$pl['role_id']}</code> | <code>" . fmt_toman((int) $pl['price_toman']) . "</code> | {$pl['duration_days']} روز\n";
             $rows[] = [
-                ['text' => "{$st} {$pl['title']} (Role #{$pl['role_id']})", 'callback_data' => 'adm_rp_plan_toggle_' . $pl['id'], 'style' => (int) $pl['is_active'] === 1 ? 'success' : 'primary'],
+                ['text' => "✏️ {$st} {$pl['title']} (Role #{$pl['role_id']})", 'callback_data' => 'adm_rp_plan_view_' . $pl['id'], 'style' => (int) $pl['is_active'] === 1 ? 'success' : 'primary'],
                 ['text' => '🗑 حذف', 'callback_data' => 'adm_rp_plan_del_' . $pl['id'], 'style' => 'danger'],
             ];
         }
@@ -841,6 +841,58 @@ function render_admin_reseller_plans(?string $notice = null): array
         ['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'primary'],
     ];
     return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
+}
+
+function render_admin_reseller_plan_detail(int $planId, ?string $notice = null): array
+{
+    $st = db()->prepare('SELECT * FROM reseller_plans WHERE id = ? LIMIT 1');
+    $st->execute([$planId]);
+    $pl = $st->fetch();
+    if (!$pl) {
+        return render_admin_reseller_plans('❌ پلن مورد نظر یافت نشد.');
+    }
+
+    $active = (int) $pl['is_active'] === 1;
+    $gbTxt  = (int) ($pl['traffic_gb'] ?? 0) > 0 ? $pl['traffic_gb'] . ' گیگ' : 'نامحدود';
+    $desc   = trim((string) ($pl['description'] ?? ''));
+    $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
+
+    $txt = $prefix
+        . "✏️ <b>ویرایش پلن نمایندگی</b>\n"
+        . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "🏷 نام پلن: <b>" . h((string) $pl['title']) . "</b>\n"
+        . "📊 حجم: <b>{$gbTxt}</b>\n"
+        . "💰 قیمت: <code>" . fmt_toman((int) $pl['price_toman']) . "</code>\n"
+        . "⏳ مدت اعتبار: <b>{$pl['duration_days']} روز</b>\n"
+        . "🛡 Role ID پنل: <code>{$pl['role_id']}</code>\n"
+        . "📌 وضعیت: " . ($active ? '🟢 <b>فعال</b>' : '🔴 <b>غیرفعال</b>') . "\n"
+        . "📝 توضیحات: " . ($desc !== '' ? h($desc) : '<i>ثبت نشده</i>') . "\n\n"
+        . "👇 بخشی را که می‌خواهید تغییر دهید انتخاب کنید:";
+
+    $kb = [
+        'inline_keyboard' => [
+            [
+                ['text' => '🏷 ویرایش نام', 'callback_data' => "adm_rp_pe_title_{$planId}", 'style' => 'primary'],
+                ['text' => '📊 ویرایش حجم (گیگ)', 'callback_data' => "adm_rp_pe_gb_{$planId}", 'style' => 'primary'],
+            ],
+            [
+                ['text' => '💰 ویرایش قیمت', 'callback_data' => "adm_rp_pe_price_{$planId}", 'style' => 'success'],
+                ['text' => '⏳ ویرایش مدت (روز)', 'callback_data' => "adm_rp_pe_days_{$planId}", 'style' => 'primary'],
+            ],
+            [
+                ['text' => '🛡 ویرایش Role ID', 'callback_data' => "adm_rp_pe_role_{$planId}", 'style' => 'primary'],
+                ['text' => '📝 ویرایش توضیحات', 'callback_data' => "adm_rp_pe_desc_{$planId}", 'style' => 'primary'],
+            ],
+            [
+                ['text' => $active ? '🔴 غیرفعال کردن' : '🟢 فعال کردن', 'callback_data' => "adm_rp_plan_toggle_{$planId}", 'style' => $active ? 'danger' : 'success'],
+                ['text' => '🗑 حذف پلن', 'callback_data' => "adm_rp_plan_del_{$planId}", 'style' => 'danger'],
+            ],
+            [
+                ['text' => '🔙 لیست پلن‌ها', 'callback_data' => 'adm_rp_plans', 'style' => 'primary'],
+            ],
+        ],
+    ];
+    return ['text' => $txt, 'kb' => $kb];
 }
 
 function render_admin_reseller_sold(?string $notice = null): array
@@ -2758,9 +2810,32 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        if (preg_match('/^adm_rp_plan_view_(\d+)$/', $cbData, $m)) {
+            $v = render_admin_reseller_plan_detail((int) $m[1]);
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
+        if (preg_match('/^adm_rp_pe_(title|gb|price|days|role|desc)_(\d+)$/', $cbData, $m)) {
+            $field = $m[1];
+            $pid   = (int) $m[2];
+            $prompts = [
+                'title' => '🏷 <b>نام جدید پلن</b> را ارسال کنید:',
+                'gb'    => '📊 <b>حجم جدید پلن (به گیگابایت)</b> را ارسال کنید (<code>0</code> = نامحدود):',
+                'price' => '💰 <b>قیمت جدید پلن (به تومان)</b> را ارسال کنید:',
+                'days'  => '⏳ <b>مدت اعتبار جدید (به روز)</b> را ارسال کنید (مثلاً <code>30</code>):',
+                'role'  => '🛡 <b>Role ID جدید</b> در پنل <code>kashinet-panel</code> را ارسال کنید:',
+                'desc'  => '📝 <b>توضیحات جدید پلن</b> را ارسال کنید (برای پاک کردن <code>-</code> بفرستید):',
+            ];
+            user_set_step($fromId, 'adm_await_rpe_field', ['plan_id' => $pid, 'field' => $field]);
+            tg_edit($chatId, $msgId, $prompts[$field], ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => "adm_rp_plan_view_{$pid}", 'style' => 'danger']]]]);
+            exit('OK');
+        }
+
         if (preg_match('/^adm_rp_plan_toggle_(\d+)$/', $cbData, $m)) {
-            db()->prepare('UPDATE reseller_plans SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?')->execute([(int) $m[1]]);
-            $v = render_admin_reseller_plans('✅ وضعیت پلن تغییر کرد.');
+            $pid = (int) $m[1];
+            db()->prepare('UPDATE reseller_plans SET is_active = IF(is_active = 1, 0, 1) WHERE id = ?')->execute([$pid]);
+            $v = render_admin_reseller_plan_detail($pid, '✅ وضعیت پلن تغییر کرد.');
             tg_edit($chatId, $msgId, $v['text'], $v['kb']);
             exit('OK');
         }
@@ -4442,6 +4517,41 @@ if ($isAdmin) {
     }
 
     $cancelKb = ['inline_keyboard' => [[['text' => '❌ انصراف', 'callback_data' => 'adm_rp_plans', 'style' => 'danger']]]];
+
+    if ($step === 'adm_await_rpe_field') {
+        $pid   = (int) ($stepData['plan_id'] ?? 0);
+        $field = (string) ($stepData['field'] ?? '');
+        user_set_step($fromId, 'none');
+        $raw = trim($text);
+        $num = (int) preg_replace('/[^0-9]/', '', fa_to_en($raw));
+        if ($pid > 0) {
+            if ($field === 'title' && $raw !== '') {
+                db()->prepare('UPDATE reseller_plans SET title = ? WHERE id = ?')->execute([$raw, $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ نام پلن بروزرسانی شد.');
+            } elseif ($field === 'gb') {
+                db()->prepare('UPDATE reseller_plans SET traffic_gb = ? WHERE id = ?')->execute([max(0, $num), $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ حجم پلن بروزرسانی شد.');
+            } elseif ($field === 'price' && $num >= 0) {
+                db()->prepare('UPDATE reseller_plans SET price_toman = ? WHERE id = ?')->execute([$num, $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ قیمت پلن بروزرسانی شد.');
+            } elseif ($field === 'days' && $num > 0) {
+                db()->prepare('UPDATE reseller_plans SET duration_days = ? WHERE id = ?')->execute([$num, $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ مدت اعتبار پلن بروزرسانی شد.');
+            } elseif ($field === 'role' && $num > 0) {
+                db()->prepare('UPDATE reseller_plans SET role_id = ? WHERE id = ?')->execute([$num, $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ Role ID پلن بروزرسانی شد.');
+            } elseif ($field === 'desc') {
+                db()->prepare('UPDATE reseller_plans SET description = ? WHERE id = ?')->execute([$raw === '-' ? '' : $raw, $pid]);
+                $v = render_admin_reseller_plan_detail($pid, '✅ توضیحات پلن بروزرسانی شد.');
+            } else {
+                $v = render_admin_reseller_plan_detail($pid, '❌ مقدار واردشده نامعتبر است.');
+            }
+        } else {
+            $v = render_admin_reseller_plans('❌ پلن یافت نشد.');
+        }
+        tg_send($chatId, $v['text'], $v['kb']);
+        exit('OK');
+    }
 
     if ($step === 'adm_await_rpw_title') {
         $title = trim($text);
