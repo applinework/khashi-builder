@@ -140,15 +140,17 @@ function db_admin(): PDO
 
 function setting_get(string $key, string $default = ''): string
 {
-    static $cache = [];
-    if (array_key_exists($key, $cache)) {
-        return $cache[$key];
+    if (!isset($GLOBALS['__kb_settings_cache']) || !is_array($GLOBALS['__kb_settings_cache'])) {
+        $GLOBALS['__kb_settings_cache'] = [];
+    }
+    if (array_key_exists($key, $GLOBALS['__kb_settings_cache'])) {
+        return $GLOBALS['__kb_settings_cache'][$key];
     }
     $stmt = db()->prepare('SELECT v FROM settings WHERE k = ? LIMIT 1');
     $stmt->execute([$key]);
     $row = $stmt->fetch();
     $val = ($row && $row['v'] !== null) ? (string) $row['v'] : $default;
-    $cache[$key] = $val;
+    $GLOBALS['__kb_settings_cache'][$key] = $val;
     return $val;
 }
 
@@ -156,6 +158,10 @@ function setting_set(string $key, string $value): void
 {
     $stmt = db()->prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)');
     $stmt->execute([$key, $value]);
+    if (!isset($GLOBALS['__kb_settings_cache']) || !is_array($GLOBALS['__kb_settings_cache'])) {
+        $GLOBALS['__kb_settings_cache'] = [];
+    }
+    $GLOBALS['__kb_settings_cache'][$key] = $value;
 }
 
 function user_ensure(int $userId, ?string $username = null, ?string $firstName = null): array

@@ -170,9 +170,22 @@ function render_home_inline(array $user, bool $isAdmin): array
             ['text' => '🧪 ساخت ربات تست ۲۴ ساعته (رایگان)', 'callback_data' => 'start_trial_bot', 'style' => 'success'],
             ['text' => '👑 سفارش ربات پریمیوم', 'callback_data' => 'req_premium_bot', 'style' => 'primary'],
         ],
-        [
+    ];
+    $rpEnabled = setting_get('reseller_panel_enabled', '1') === '1';
+    if ($rpEnabled) {
+        $rows[] = [
             ['text' => '🖥 خرید و مدیریت پنل نمایندگی', 'callback_data' => 'reseller_hub', 'style' => 'success'],
-        ],
+        ];
+    } else {
+        $rpOwnStmt = db()->prepare("SELECT COUNT(*) FROM reseller_panels WHERE owner_id = ? AND status != 'deleted'");
+        $rpOwnStmt->execute([(int) $user['id']]);
+        if ((int) $rpOwnStmt->fetchColumn() > 0) {
+            $rows[] = [
+                ['text' => '🖥 پنل‌های نمایندگی من', 'callback_data' => 'reseller_hub', 'style' => 'primary'],
+            ];
+        }
+    }
+    $rows = array_merge($rows, [
         [
             ['text' => '📦 تعرفه بسته‌های تایید خودکار', 'callback_data' => 'show_tariffs', 'style' => 'success'],
             ['text' => '✨ امکانات و قابلیت‌ها', 'callback_data' => 'features_hub', 'style' => 'primary'],
@@ -185,7 +198,7 @@ function render_home_inline(array $user, bool $isAdmin): array
             ['text' => '🔄 بروزرسانی نرخ لحظه‌ای دلار', 'callback_data' => 'refresh_usd', 'style' => 'primary'],
             ['text' => '🛟 راهنما و پشتیبانی', 'callback_data' => 'help_support'],
         ],
-    ];
+    ]);
     if ($isAdmin) {
         $rows[] = [['text' => '👑 پنل مدیریت کل', 'callback_data' => 'admin_panel', 'style' => 'danger']];
     }
@@ -661,7 +674,10 @@ function render_reseller_hub(array $user, ?string $notice = null): array
         $txt .= "\n";
     }
 
-    if (!reseller_is_configured() || empty($plans)) {
+    $rpEnabled = setting_get('reseller_panel_enabled', '1') === '1';
+    if (!$rpEnabled) {
+        $txt .= "🔴 <i>فروش پنل نمایندگی جدید موقتاً توسط مدیریت غیرفعال است.</i>";
+    } elseif (!reseller_is_configured() || empty($plans)) {
         $txt .= "ℹ️ <i>در حال حاضر پلن فعالی برای خرید پنل نمایندگی ثبت نشده است.</i>";
     } else {
         $txt .= "🛒 <b>پلن‌های خرید پنل جدید:</b>";
@@ -744,7 +760,11 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
         $isAct = $panel['status'] === 'active';
         $rows[] = [
             ['text' => '➕ ۳۰ روز اعتبار', 'callback_data' => "adm_rp_days_{$pId}_30", 'style' => 'success'],
+            ['text' => '➖ ۷ روز اعتبار', 'callback_data' => "adm_rp_days_{$pId}_-7", 'style' => 'danger'],
+        ];
+        $rows[] = [
             ['text' => $isAct ? '⏸ قطع پنل و کاربران' : '▶️ وصل پنل و کاربران', 'callback_data' => "adm_rp_toggle_{$pId}", 'style' => $isAct ? 'danger' : 'success'],
+            ['text' => '✉️ پیام به مالک', 'callback_data' => "adm_dm_pick_{$panel['owner_id']}", 'style' => 'primary'],
         ];
         $rows[] = [
             ['text' => '⚡ همگام‌سازی اینباندها', 'callback_data' => "adm_rp_sync_{$pId}", 'style' => 'primary'],
@@ -774,17 +794,19 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
 
 function render_admin_reseller_hub(?string $notice = null): array
 {
-    $url     = reseller_panel_base_url();
-    $usr     = reseller_panel_username();
-    $pwdSet  = reseller_panel_password() !== '';
-    $pCnt    = (int) db()->query('SELECT COUNT(*) FROM reseller_plans WHERE is_active = 1')->fetchColumn();
-    $sAct    = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status = 'active'")->fetchColumn();
-    $sTot    = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status != 'deleted'")->fetchColumn();
+    $rpEnabled = setting_get('reseller_panel_enabled', '1') === '1';
+    $url       = reseller_panel_base_url();
+    $usr       = reseller_panel_username();
+    $pwdSet    = reseller_panel_password() !== '';
+    $pCnt      = (int) db()->query('SELECT COUNT(*) FROM reseller_plans WHERE is_active = 1')->fetchColumn();
+    $sAct      = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status = 'active'")->fetchColumn();
+    $sTot      = (int) db()->query("SELECT COUNT(*) FROM reseller_panels WHERE status != 'deleted'")->fetchColumn();
 
     $prefix = $notice ? "{$notice}\n━━━━━━━━━━━━━━━━━━━━\n\n" : '';
     $txt = $prefix
         . "🖥 <b>مدیریت فروش پنل نمایندگی (kashinet-panel)</b>\n"
         . "━━━━━━━━━━━━━━━━━━━━\n"
+        . "⚡ وضعیت فروش پنل در ربات: " . ($rpEnabled ? '<b>🟢 فعال</b>' : '<b>🔴 غیرفعال</b>') . "\n"
         . "🌐 آدرس پنل: <code>" . ($url !== '' ? h($url) : 'تنظیم نشده') . "</code>\n"
         . "👤 نام کاربری پنل: <code>" . ($usr !== '' ? h($usr) : 'تنظیم نشده') . "</code>\n"
         . "🔑 رمز عبور: <b>" . ($pwdSet ? 'تنظیم شده ✅' : 'تنظیم نشده ❌') . "</b>\n"
@@ -793,6 +815,11 @@ function render_admin_reseller_hub(?string $notice = null): array
 
     $kb = [
         'inline_keyboard' => [
+            [
+                $rpEnabled
+                    ? ['text' => '🔴 غیرفعال کردن بخش فروش پنل', 'callback_data' => 'adm_rp_toggle_feature', 'style' => 'danger']
+                    : ['text' => '🟢 فعال کردن بخش فروش پنل', 'callback_data' => 'adm_rp_toggle_feature', 'style' => 'success'],
+            ],
             [
                 ['text' => '🌐 تنظیم آدرس پنل (URL)', 'callback_data' => 'adm_rp_set_url', 'style' => 'primary'],
                 ['text' => '👤 تنظیم یوزر و رمز پنل', 'callback_data' => 'adm_rp_set_creds', 'style' => 'primary'],
@@ -912,11 +939,16 @@ function render_admin_reseller_sold(?string $notice = null): array
     foreach ($panels as $p) {
         $st = $p['status'] === 'active' ? '🟢' : ($p['status'] === 'expired' ? '🔴' : '🟡');
         $oTag = !empty($p['owner_uname']) ? '@' . $p['owner_uname'] : $p['owner_id'];
-        $rows[] = [[
-            'text'          => "{$st} {$p['username']} • مالک: {$oTag}",
-            'callback_data' => 'adm_rp_panel_' . $p['id'],
-            'style'         => $p['status'] === 'active' ? 'success' : 'danger',
-        ]];
+        $rows[] = [
+            [
+                'text'          => "{$st} {$p['username']} • {$oTag}",
+                'callback_data' => 'adm_rp_panel_' . $p['id'],
+                'style'         => $p['status'] === 'active' ? 'success' : 'danger',
+            ],
+            $p['status'] === 'active'
+                ? ['text' => '⏸ قطع', 'callback_data' => 'adm_rp_qtoggle_' . $p['id'], 'style' => 'danger']
+                : ['text' => '▶️ وصل', 'callback_data' => 'adm_rp_qtoggle_' . $p['id'], 'style' => 'success'],
+        ];
     }
 
     $rows[] = [
@@ -2455,6 +2487,12 @@ if ($callbackQuery) {
     }
 
     if (preg_match('/^reseller_buy_(\d+)$/', $cbData, $m)) {
+        if (setting_get('reseller_panel_enabled', '1') !== '1') {
+            tg_answer($cbId, '🔴 فروش پنل نمایندگی در حال حاضر غیرفعال است.', true);
+            $v = render_reseller_hub(user_ensure($fromId), '🔴 فروش پنل نمایندگی در حال حاضر توسط مدیریت غیرفعال است.');
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
         $plStmt = db()->prepare('SELECT * FROM reseller_plans WHERE id = ? AND is_active = 1 LIMIT 1');
         $plStmt->execute([(int) $m[1]]);
         $plan = $plStmt->fetch();
@@ -2753,6 +2791,17 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        if ($cbData === 'adm_rp_toggle_feature') {
+            $cur = setting_get('reseller_panel_enabled', '1') === '1';
+            setting_set('reseller_panel_enabled', $cur ? '0' : '1');
+            $note = $cur
+                ? '🔴 بخش فروش پنل نمایندگی در ربات غیرفعال شد.'
+                : '🟢 بخش فروش پنل نمایندگی در ربات فعال شد.';
+            $v = render_admin_reseller_hub($note);
+            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            exit('OK');
+        }
+
         if ($cbData === 'adm_rp_set_url') {
             user_set_step($fromId, 'adm_await_rp_url');
             tg_edit(
@@ -2880,6 +2929,27 @@ if ($callbackQuery) {
             exit('OK');
         }
 
+        if (preg_match('/^adm_rp_qtoggle_(\d+)$/', $cbData, $m)) {
+            $pId = (int) $m[1];
+            $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND status != 'deleted' LIMIT 1");
+            $pStmt->execute([$pId]);
+            $panel = $pStmt->fetch();
+            if ($panel) {
+                if ($panel['status'] === 'active') {
+                    reseller_disable_panel($panel, 'suspended');
+                    $note = "⏸ پنل <code>{$panel['username']}</code> و کاربران فعالش غیرفعال شدند.";
+                    @tg_send((int) $panel['owner_id'], "⏸ پنل نمایندگی شما (<code>{$panel['username']}</code>) توسط مدیریت موقتاً غیرفعال شد.");
+                } else {
+                    reseller_enable_panel($panel);
+                    $note = "▶️ پنل <code>{$panel['username']}</code> و کاربرانش مجدداً فعال شدند.";
+                    @tg_send((int) $panel['owner_id'], "▶️ پنل نمایندگی شما (<code>{$panel['username']}</code>) توسط مدیریت مجدداً فعال شد.");
+                }
+                $v = render_admin_reseller_sold($note);
+                tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            }
+            exit('OK');
+        }
+
         if (preg_match('/^adm_rp_toggle_(\d+)$/', $cbData, $m)) {
             $pId = (int) $m[1];
             $pStmt = db()->prepare("SELECT * FROM reseller_panels WHERE id = ? AND status != 'deleted' LIMIT 1");
@@ -2889,13 +2959,15 @@ if ($callbackQuery) {
                 if ($panel['status'] === 'active') {
                     reseller_disable_panel($panel, 'suspended');
                     $note = '⏸ پنل نماینده و کاربران فعالش غیرفعال شدند.';
+                    @tg_send((int) $panel['owner_id'], "⏸ پنل نمایندگی شما (<code>{$panel['username']}</code>) توسط مدیریت موقتاً غیرفعال شد.");
                 } else {
                     reseller_enable_panel($panel);
                     $note = '▶️ پنل نماینده و کاربرانش مجدداً فعال شدند.';
+                    @tg_send((int) $panel['owner_id'], "▶️ پنل نمایندگی شما (<code>{$panel['username']}</code>) توسط مدیریت مجدداً فعال شد.");
                 }
                 $pStmt->execute([$pId]);
                 $panel = $pStmt->fetch();
-                $v = render_reseller_panel_detail($panel, $note, true);
+                $v = render_reseller_panel_detail($panel, $note, true, false);
                 tg_edit($chatId, $msgId, $v['text'], $v['kb']);
             }
             exit('OK');
