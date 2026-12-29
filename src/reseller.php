@@ -181,7 +181,7 @@ function reseller_panel_login(bool $force = false): array
         CURLOPT_FOLLOWLOCATION => true,
     ]);
     $preHtml = (string) (curl_exec($chPre) ?: '');
-    curl_close($chPre);
+    unset($chPre);
 
     $csrf = reseller_extract_csrf_from_html($preHtml);
     if ($csrf === '') {
@@ -199,7 +199,7 @@ function reseller_panel_login(bool $force = false): array
             CURLOPT_FOLLOWLOCATION => true,
         ]);
         $tokRaw = (string) (curl_exec($chTok) ?: '');
-        curl_close($chTok);
+        unset($chTok);
         $tokDec = json_decode($tokRaw, true);
         if (is_array($tokDec)) {
             $csrf = trim((string) ($tokDec['token'] ?? $tokDec['csrfToken'] ?? $tokDec['obj'] ?? ''));
@@ -241,7 +241,7 @@ function reseller_panel_login(bool $force = false): array
         $raw  = curl_exec($ch);
         $err  = curl_error($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        unset($ch);
 
         if ($raw === false) {
             return ['ok' => false, 'status' => 0, 'error' => 'خطای شبکه در لاگین پنل: ' . $err];
@@ -277,7 +277,7 @@ function reseller_panel_login(bool $force = false): array
             CURLOPT_FOLLOWLOCATION => true,
         ]);
         $postHtml = (string) (curl_exec($chPost) ?: '');
-        curl_close($chPost);
+        unset($chPost);
         $postCsrf = reseller_extract_csrf_from_html($postHtml);
         if ($postCsrf !== '') {
             @file_put_contents($csrfFile, $postCsrf, LOCK_EX);
