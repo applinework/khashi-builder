@@ -35,10 +35,19 @@ function reseller_panel_password(): string
     return trim(setting_get('reseller_panel_pass', ''));
 }
 
+function reseller_storage_dir(): string
+{
+    $dir = defined('STORAGE_DIR') ? (string) STORAGE_DIR : sys_get_temp_dir();
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    return $dir;
+}
+
 function reseller_cookie_file(): string
 {
     $hash = substr(md5(reseller_panel_base_url()), 0, 10);
-    return sys_get_temp_dir() . '/kb_reseller_cookie_' . $hash . '.txt';
+    return reseller_storage_dir() . '/kb_reseller_cookie_' . $hash . '.txt';
 }
 
 function reseller_is_configured(): bool
@@ -80,7 +89,7 @@ function reseller_extract_csrf_from_cookie(string $cookieFile): string
 function reseller_csrf_file(): string
 {
     $hash = substr(md5(reseller_panel_base_url()), 0, 10);
-    return sys_get_temp_dir() . '/kb_reseller_csrf_' . $hash . '.txt';
+    return reseller_storage_dir() . '/kb_reseller_csrf_' . $hash . '.txt';
 }
 
 function reseller_extract_csrf_from_html(string $html): string
@@ -176,6 +185,27 @@ function reseller_panel_login(bool $force = false): array
 
     $csrf = reseller_extract_csrf_from_html($preHtml);
     if ($csrf === '') {
+        // Fallback to /csrf-token endpoint (used by kashinet-panel frontend)
+        $chTok = curl_init($base . '/csrf-token');
+        curl_setopt_array($chTok, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => reseller_browser_headers($base),
+            CURLOPT_COOKIEJAR      => $cookieFile,
+            CURLOPT_COOKIEFILE     => $cookieFile,
+            CURLOPT_TIMEOUT        => 10,
+            CURLOPT_CONNECTTIMEOUT => 6,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_FOLLOWLOCATION => true,
+        ]);
+        $tokRaw = (string) (curl_exec($chTok) ?: '');
+        curl_close($chTok);
+        $tokDec = json_decode($tokRaw, true);
+        if (is_array($tokDec)) {
+            $csrf = trim((string) ($tokDec['token'] ?? $tokDec['csrfToken'] ?? $tokDec['obj'] ?? ''));
+        }
+    }
+    if ($csrf === '') {
         $csrf = reseller_extract_csrf_from_cookie($cookieFile);
     }
     if ($csrf !== '') {
@@ -185,12 +215,13 @@ function reseller_panel_login(bool $force = false): array
     $url = $base . '/login';
     $attempt = static function (bool $asJson) use ($url, $user, $pass, $cookieFile, $base, $csrf): array {
         $headers = reseller_browser_headers($base, $csrf);
+        $fields = ['username' => $user, 'password' => $pass, 'twoFactorCode' => ''];
         if ($asJson) {
             $headers[] = 'Content-Type: application/json';
-            $payload = json_encode(['username' => $user, 'password' => $pass], JSON_UNESCAPED_UNICODE);
+            $payload = json_encode($fields, JSON_UNESCAPED_UNICODE);
         } else {
-            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
-            $payload = http_build_query(['username' => $user, 'password' => $pass]);
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded; charset=UTF-8';
+            $payload = http_build_query($fields);
         }
 
         $ch = curl_init($url);
