@@ -348,7 +348,7 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
     $raw  = curl_exec($ch);
     $err  = curl_error($ch);
     $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
+    unset($ch);
 
     if ($raw === false) {
         return ['ok' => false, 'status' => 0, 'error' => 'خطای شبکه در اتصال به پنل: ' . $err];
@@ -447,11 +447,16 @@ function reseller_create_panel(int $ownerId, array $plan): array
     $username = 'rs_' . substr((string) $ownerId, -4) . '_' . strtolower(bin2hex(random_bytes(2)));
     $password = reseller_random_password(12);
 
-    $apiRes = reseller_api_request('POST', '/panel/api/admins/add', [
+    $trafficGb = (int) ($plan['traffic_gb'] ?? 0);
+    $addBody = [
         'username' => $username,
         'password' => $password,
-        'role_id'  => $roleId,
-    ]);
+        'roleId'   => $roleId,
+    ];
+    if ($trafficGb > 0) {
+        $addBody['dataLimit'] = $trafficGb * 1073741824;
+    }
+    $apiRes = reseller_api_request('POST', '/panel/api/admins/add', $addBody);
 
     if (empty($apiRes['ok'])) {
         return ['ok' => false, 'error' => 'خطا در ساخت پنل در سرور: ' . ($apiRes['error'] ?? 'نامشخص')];
@@ -522,9 +527,12 @@ function reseller_update_role(array $panel, array $newPlan): array
     $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
     $newRole  = (int) ($newPlan['role_id'] ?? 0);
     if ($remoteId > 0) {
-        $res = reseller_api_request('POST', "/panel/api/admins/update/{$remoteId}", [
-            'role_id' => $newRole,
-        ]);
+        $updBody = ['roleId' => $newRole];
+        $trafficGb = (int) ($newPlan['traffic_gb'] ?? 0);
+        if ($trafficGb > 0) {
+            $updBody['dataLimit'] = $trafficGb * 1073741824;
+        }
+        $res = reseller_api_request('POST', "/panel/api/admins/update/{$remoteId}", $updBody);
         if (empty($res['ok'])) {
             return ['ok' => false, 'error' => $res['error'] ?? 'خطا در بروزرسانی پلن در سرور'];
         }

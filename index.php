@@ -700,9 +700,9 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
         if (!empty($info['ok']) && is_array($info['data'] ?? null)) {
             $obj = $info['data']['obj'] ?? $info['data']['data'] ?? $info['data']['admin'] ?? $info['data'];
             if (is_array($obj)) {
-                $usedBytes  = (float) ($obj['used_traffic'] ?? $obj['total_used'] ?? $obj['usage'] ?? (($obj['up'] ?? 0) + ($obj['down'] ?? 0)));
-                $limitBytes = (float) ($obj['traffic_limit'] ?? $obj['max_traffic'] ?? $obj['total'] ?? 0);
-                $userCount  = $obj['users_count'] ?? $obj['user_count'] ?? $obj['active_users'] ?? null;
+                $usedBytes  = (float) ($obj['usedBytes'] ?? $obj['used_traffic'] ?? $obj['total_used'] ?? $obj['usage'] ?? (($obj['up'] ?? 0) + ($obj['down'] ?? 0)));
+                $limitBytes = (float) ($obj['dataLimit'] ?? $obj['traffic_limit'] ?? $obj['max_traffic'] ?? $obj['total'] ?? 0);
+                $userCount  = $obj['totalUsers'] ?? $obj['users_count'] ?? $obj['user_count'] ?? $obj['active_users'] ?? null;
                 $maxUsers   = $obj['max_users'] ?? $obj['user_limit'] ?? null;
 
                 $usageLine .= "📊 مصرف کل: <code>" . reseller_format_bytes($usedBytes) . "</code>";
