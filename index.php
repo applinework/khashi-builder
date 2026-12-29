@@ -682,7 +682,7 @@ function render_reseller_hub(array $user, ?string $notice = null): array
     return ['text' => $txt, 'kb' => ['inline_keyboard' => $rows]];
 }
 
-function render_reseller_panel_detail(array $panel, ?string $notice = null, bool $isAdminView = false): array
+function render_reseller_panel_detail(array $panel, ?string $notice = null, bool $isAdminView = false, bool $fetchRemote = true): array
 {
     $pId      = (int) $panel['id'];
     $remoteId = (int) ($panel['remote_admin_id'] ?? 0);
@@ -695,7 +695,7 @@ function render_reseller_panel_detail(array $panel, ?string $notice = null, bool
     $planTitle = $plan ? (string) $plan['title'] : 'پنل نمایندگی';
 
     $usageLine = '';
-    if ($remoteId > 0 && reseller_is_configured()) {
+    if ($fetchRemote && $remoteId > 0 && reseller_is_configured()) {
         $info = reseller_get_remote_info($remoteId);
         if (!empty($info['ok']) && is_array($info['data'] ?? null)) {
             $obj = $info['data']['obj'] ?? $info['data']['data'] ?? $info['data']['admin'] ?? $info['data'];
@@ -2463,16 +2463,32 @@ if ($callbackQuery) {
             exit('OK');
         }
         tg_edit($chatId, $msgId, "⏳ <b>در حال ساخت پنل اختصاصی شما در سرور...</b>\nلطفاً چند ثانیه صبر کنید.");
-        $res = reseller_create_panel($fromId, $plan);
-        if (empty($res['ok']) || empty($res['panel'])) {
-            $err = (string) ($res['error'] ?? 'خطا در ساخت پنل');
-            $v   = render_reseller_hub(user_ensure($fromId), '❌ ' . h($err));
-            tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+        try {
+            $res = reseller_create_panel($fromId, $plan);
+            if (empty($res['ok']) || empty($res['panel'])) {
+                $err = (string) ($res['error'] ?? 'خطا در ساخت پنل');
+                $v   = render_reseller_hub(user_ensure($fromId), '❌ ' . h($err));
+                $ed  = tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+                if (empty($ed['ok'])) {
+                    tg_send($chatId, $v['text'], $v['kb']);
+                }
+                exit('OK');
+            }
+            $panel = $res['panel'];
+            $v = render_reseller_panel_detail($panel, '🎉 <b>پنل نمایندگی شما با موفقیت ساخته شد!</b>', false, false);
+            $ed = tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            if (empty($ed['ok'])) {
+                tg_send($chatId, $v['text'], $v['kb']);
+            }
+        } catch (Throwable $e) {
+            error_log('reseller_buy error: ' . $e->getMessage());
+            $v  = render_reseller_hub(user_ensure($fromId), '❌ خطا در ساخت پنل: ' . h($e->getMessage()));
+            $ed = tg_edit($chatId, $msgId, $v['text'], $v['kb']);
+            if (empty($ed['ok'])) {
+                tg_send($chatId, $v['text'], $v['kb']);
+            }
             exit('OK');
         }
-        $panel = $res['panel'];
-        $v = render_reseller_panel_detail($panel, '🎉 <b>پنل نمایندگی شما با موفقیت ساخته شد!</b>');
-        tg_edit($chatId, $msgId, $v['text'], $v['kb']);
 
         if (SUPER_ADMIN_ID > 0 && $fromId !== SUPER_ADMIN_ID) {
             $uTag = !empty($user['username']) ? '@' . $user['username'] : (string) $fromId;

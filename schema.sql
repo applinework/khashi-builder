@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS `transactions` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `user_id` BIGINT NOT NULL,
     `child_bot_id` INT NULL,
-    `type` ENUM('charge_sms', 'charge_manual', 'admin_adjust', 'bot_create', 'bot_renew', 'quota_buy') NOT NULL,
+    `type` VARCHAR(50) NOT NULL,
     `amount` BIGINT NOT NULL COMMENT 'Positive for credit, negative for debit (Toman)',
     `balance_after` BIGINT NOT NULL,
     `description` VARCHAR(255) NULL,

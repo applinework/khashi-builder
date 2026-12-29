@@ -174,8 +174,8 @@ function reseller_panel_login(bool $force = false): array
         ],
         CURLOPT_COOKIEJAR      => $cookieFile,
         CURLOPT_COOKIEFILE     => $cookieFile,
-        CURLOPT_TIMEOUT        => 12,
-        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_TIMEOUT        => 10,
+        CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_SSL_VERIFYPEER => false,
         CURLOPT_SSL_VERIFYHOST => 0,
         CURLOPT_FOLLOWLOCATION => true,
@@ -193,7 +193,7 @@ function reseller_panel_login(bool $force = false): array
             CURLOPT_COOKIEJAR      => $cookieFile,
             CURLOPT_COOKIEFILE     => $cookieFile,
             CURLOPT_TIMEOUT        => 10,
-            CURLOPT_CONNECTTIMEOUT => 6,
+            CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_SSL_VERIFYHOST => 0,
             CURLOPT_FOLLOWLOCATION => true,
@@ -232,8 +232,8 @@ function reseller_panel_login(bool $force = false): array
             CURLOPT_HTTPHEADER     => $headers,
             CURLOPT_COOKIEJAR      => $cookieFile,
             CURLOPT_COOKIEFILE     => $cookieFile,
-            CURLOPT_TIMEOUT        => 15,
-            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_TIMEOUT        => 12,
+            CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_SSL_VERIFYPEER => false,
             CURLOPT_SSL_VERIFYHOST => 0,
             CURLOPT_FOLLOWLOCATION => true,
@@ -286,7 +286,7 @@ function reseller_panel_login(bool $force = false): array
     return $res;
 }
 
-function reseller_api_request(string $method, string $endpoint, ?array $body = null, int $timeout = 18, bool $retried = false): array
+function reseller_api_request(string $method, string $endpoint, ?array $body = null, int $timeout = 15, bool $retried = false): array
 {
     $base  = reseller_panel_base_url();
     $token = reseller_panel_token();
@@ -314,7 +314,7 @@ function reseller_api_request(string $method, string $endpoint, ?array $body = n
     $opts = [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_CONNECTTIMEOUT => 5,
         CURLOPT_SSL_VERIFYPEER => false,
         CURLOPT_SSL_VERIFYHOST => 0,
         CURLOPT_FOLLOWLOCATION => true,
@@ -464,29 +464,40 @@ function reseller_create_panel(int $ownerId, array $plan): array
 
     $remoteId = reseller_extract_admin_id((array) ($apiRes['data'] ?? []));
 
-    if ($price > 0) {
-        $debit = wallet_debit($ownerId, $price, 'reseller_buy', "خرید پنل نمایندگی ({$planName}) — {$username}");
-        if (!$debit['ok']) {
-            if ($remoteId > 0) {
-                reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+    try {
+        if ($price > 0) {
+            $debit = wallet_debit($ownerId, $price, 'reseller_buy', "خرید پنل نمایندگی ({$planName}) — {$username}");
+            if (!$debit['ok']) {
+                if ($remoteId > 0) {
+                    reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+                }
+                return ['ok' => false, 'error' => 'موجودی کیف پول کافی نیست.'];
             }
-            return ['ok' => false, 'error' => 'موجودی کیف پول کافی نیست.'];
         }
+
+        $loginUrl  = reseller_panel_base_url() . '/';
+        $expiresAt = date('Y-m-d H:i:s', time() + ($days * 86400));
+
+        $stmt = db()->prepare(
+            "INSERT INTO reseller_panels (owner_id, plan_id, role_id, remote_admin_id, username, password, login_url, status, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)"
+        );
+        $stmt->execute([$ownerId, $planId, $roleId, $remoteId, $username, $password, $loginUrl, $expiresAt]);
+        $panelId = (int) db()->lastInsertId();
+
+        $pStmt = db()->prepare('SELECT * FROM reseller_panels WHERE id = ? LIMIT 1');
+        $pStmt->execute([$panelId]);
+        return ['ok' => true, 'panel' => $pStmt->fetch()];
+    } catch (Throwable $e) {
+        error_log('reseller_create_panel DB/wallet error: ' . $e->getMessage());
+        if ($remoteId > 0) {
+            try {
+                reseller_api_request('POST', "/panel/api/admins/disable/{$remoteId}");
+            } catch (Throwable $ignored) {
+            }
+        }
+        return ['ok' => false, 'error' => 'خطا در ثبت داخلی پنل: ' . $e->getMessage()];
     }
-
-    $loginUrl  = reseller_panel_base_url() . '/';
-    $expiresAt = date('Y-m-d H:i:s', time() + ($days * 86400));
-
-    $stmt = db()->prepare(
-        "INSERT INTO reseller_panels (owner_id, plan_id, role_id, remote_admin_id, username, password, login_url, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)"
-    );
-    $stmt->execute([$ownerId, $planId, $roleId, $remoteId, $username, $password, $loginUrl, $expiresAt]);
-    $panelId = (int) db()->lastInsertId();
-
-    $pStmt = db()->prepare('SELECT * FROM reseller_panels WHERE id = ? LIMIT 1');
-    $pStmt->execute([$panelId]);
-    return ['ok' => true, 'panel' => $pStmt->fetch()];
 }
 
 function reseller_get_remote_info(int $remoteAdminId): array

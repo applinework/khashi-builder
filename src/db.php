@@ -113,6 +113,10 @@ function ensure_builder_schema_upgrades(PDO $pdo): void
         if (!$pbrPaidCol) {
             $pdo->exec("ALTER TABLE `premium_bot_requests` ADD COLUMN `paid_amount` BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER `bot_token`");
         }
+        $txTypeCol = $pdo->query("SHOW COLUMNS FROM `transactions` LIKE 'type'")->fetch();
+        if ($txTypeCol && stripos((string) ($txTypeCol['Type'] ?? ''), 'enum') !== false) {
+            $pdo->exec("ALTER TABLE `transactions` MODIFY COLUMN `type` VARCHAR(50) NOT NULL");
+        }
     } catch (Throwable $e) {
         error_log('Schema upgrade check warning: ' . $e->getMessage());
     }
