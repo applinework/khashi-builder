@@ -566,6 +566,9 @@ function sync_template_to_child_bot(array $bot): array
         return ['ok' => false, 'error' => 'پوشه ربات یا قالب یافت نشد.'];
     }
     rcopy_template($tplDir, $botDir);
+    if (is_dir($botDir . '/install')) {
+        rrmdir($botDir . '/install');
+    }
     $bot['db_host'] = DB_HOST;
     write_child_config_files($bot);
     if ($bot['status'] === 'active') {
